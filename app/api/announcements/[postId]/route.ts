@@ -1,12 +1,18 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { requireUser, routeError } from "@/lib/auth-server";
 import type { FetchAnnouncementByIdResponse } from "@/lib/types/api";
 
 interface RouteContext {
   params: Promise<{ postId: string }>;
 }
 
-export async function GET(_: Request, context: RouteContext) {
+export async function GET(request: Request, context: RouteContext) {
+  try {
+    await requireUser(request);
+  } catch (error) {
+    return routeError(error, "Announcement Auth");
+  }
   const { postId } = await context.params;
   const numericPostId = Number(postId);
 

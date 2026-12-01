@@ -5,7 +5,7 @@ export type TabId = "home" | "timetable" | "transport" | "calendar" | "news" | "
 export type SchoolDivision = 'no disturb' | 'junior' | 'high' | 'all';
 
 export interface UserProfile {
-  device_id: string;        // UUID
+  user_id: string;          // 帳號 ID（登入後由伺服器指派）
   division: SchoolDivision; // 用戶選擇的部別
   notify_all: boolean;      // false: 僅重要公告通知, true: 全部接收
   notify_categories: AnnouncementCategory[]; // 分類公告訂閱
@@ -14,7 +14,7 @@ export interface UserProfile {
 }
 
 export const DEFAULT_USER_PROFILE: UserProfile = {
-  device_id: "",
+  user_id: "",
   division: 'no disturb',
   notify_all: false,
   notify_categories: [],

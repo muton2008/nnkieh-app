@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getTDXToken } from '@/lib/tdx';
 import { TrainInfo, DirectionInfo, BusInfo, YouBikeData, YouBikeStation, STSPBusInfo, STSP_TARGET_STOPS } from '@/lib/types/transport';
+import { requireUser, routeError } from '@/lib/auth-server';
 import type { TransportDataResponse } from '@/lib/types/api';
 import { HttpsProxyAgent } from 'https-proxy-agent';
+import https from 'node:https';
 
 // Server-side in-memory cache
 const CACHE_TTL_MS = 60_000;
@@ -55,7 +57,6 @@ async function getTrain(headers: Record<string, string>): Promise<{ north: Train
 }
 
 async function getSTSPBusData(): Promise<TransportDataResponse["STSP_buses"]> {
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
   const url = "https://itsapi.stsp.gov.tw/STSPapi/api/bus/getStopRouteDynamicInfoByStopnameByLang?$format=json";
   
   const AUTH_TOKEN = "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF" //public token
@@ -159,8 +160,45 @@ async function getSTSPBusData(): Promise<TransportDataResponse["STSP_buses"]> {
   return finalData as TransportDataResponse["STSP_buses"];
 }
 
+/**
+ * 公路局 STSP API 的憑證鏈有問題，所以只對這一個主機放寬憑證驗證。
+ * 注意：絕對不要用 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'，那會讓整個伺服器程序
+ * （包含驗證 Google 登入、連 Supabase）的所有 HTTPS 連線都不再驗證憑證。
+ */
+function stspPost(
+  url: string,
+  headers: Record<string, string>,
+  body: string
+): Promise<{ ok: boolean; status: number; json: () => Promise<any> }> {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = https.request(
+      {
+        hostname: u.hostname,
+        path: u.pathname + u.search,
+        method: 'POST',
+        headers: { ...headers, 'Content-Length': Buffer.byteLength(body) },
+        rejectUnauthorized: false,
+        timeout: 10_000,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          const status = res.statusCode ?? 0;
+          resolve({ ok: status >= 200 && status < 300, status, json: async () => JSON.parse(text) });
+        });
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('STSP request timeout')));
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+}
+
 async function getNewSTSPBusData(): Promise<TransportDataResponse["STSP_buses"]> {
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
   const url = "https://itsapi.stsp.gov.tw/STSPapi/api/bus/getStopRouteDynamicInfoByStopnameByLang?$format=json";
 
   const AUTH_TOKEN = "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"; // public token
@@ -173,19 +211,18 @@ async function getNewSTSPBusData(): Promise<TransportDataResponse["STSP_buses"]>
 
   const fetchPromises = STSP_TARGET_STOPS.map(async (stopName) => {
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
+      const res = await stspPost(
+        url,
+        {
           'Content-Type': 'application/json',
           'Accept': 'application/json, text/plain, */*',
           'Authorization': AUTH_TOKEN,
           'Origin': 'https://atis.stsp.gov.tw',
           'Referer': 'https://atis.stsp.gov.tw/businfo',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36'
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36',
         },
-        body: JSON.stringify({ stopName, language: "ZH" }),
-        cache: 'no-store',
-      });
+        JSON.stringify({ stopName, language: "ZH" })
+      );
 
       if (!res.ok) {
         console.warn(`STSP API Error for ${stopName}:`, res.status);
@@ -357,7 +394,13 @@ async function getYouBike(headers: Record<string, string>): Promise<TransportDat
   });
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  try {
+    await requireUser(request);
+  } catch (error) {
+    return routeError(error, 'Transport Auth');
+  }
+
   // 快取有效 → 直接回傳
   if (cachedResponse && Date.now() - cachedAt < CACHE_TTL_MS) {
     return NextResponse.json(cachedResponse, {

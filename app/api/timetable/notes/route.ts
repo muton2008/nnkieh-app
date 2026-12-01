@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { requireUser, routeError } from '@/lib/auth-server';
 import type { AddNoteRequest, AddNoteResponse } from '@/lib/types/api';
 import { WeekSchedule, CourseNote } from '@/lib/types/timetable';
 
@@ -7,6 +8,8 @@ import { WeekSchedule, CourseNote } from '@/lib/types/timetable';
  * POST: 新增課表備註到雲端
  */
 export async function POST(request: Request) {
+  try {
+  await requireUser(request, { writable: true });
   const body: AddNoteRequest = await request.json();
   const { invite_code, day, period_idx, note } = body;
 
@@ -68,12 +71,7 @@ export async function POST(request: Request) {
     })
     .eq('invite_code', invite_code);
 
-  if (updateError) {
-    return NextResponse.json(
-      { success: false, message: updateError.message } as AddNoteResponse,
-      { status: 500 }
-    );
-  }
+  if (updateError) throw updateError;
 
   const response: AddNoteResponse = {
     success: true,
@@ -82,4 +80,7 @@ export async function POST(request: Request) {
   };
 
   return NextResponse.json(response);
+  } catch (error) {
+    return routeError(error, 'Timetable Notes');
+  }
 }

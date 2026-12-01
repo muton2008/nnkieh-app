@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Check, RefreshCw, Bell, BellOff, Copy, ClipboardCheck } from "lucide-react";
+import { Check, RefreshCw, Bell, BellOff, LogOut } from "lucide-react";
+import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
 import { getFCMToken } from "@/lib/firebase";
 import { syncTopicSubscriptions, supportsTopicSubscriptions } from "@/lib/fcm-topics";
@@ -55,22 +56,20 @@ const CATEGORY_OPTIONS: { id: AnnouncementCategory; label: string }[] = Object.e
 
 const ALL_CATEGORY_IDS = CATEGORY_OPTIONS.map((item) => item.id);
 
-function normalizeProfile(input: Partial<UserProfile>, deviceId: string): UserProfile {
+function normalizeProfile(input: Partial<UserProfile>, userId: string): UserProfile {
   return {
     ...DEFAULT_USER_PROFILE,
     ...input,
-    device_id: deviceId,
+    user_id: userId,
     notify_categories: input.notify_categories ?? DEFAULT_USER_PROFILE.notify_categories,
   };
 }
 
-interface SettingsPageProps {
-  deviceId: string;
-}
-
 type IconVariant = "A" | "B" | "C";
 
-export function SettingsPage({ deviceId }: SettingsPageProps) {
+export function SettingsPage() {
+  const { user, signOut } = useAuth();
+  const userId = user?.id ?? "";
   const [topicSyncInfo, setTopicSyncInfo] = useState<
     null | { success: boolean; failed: string[]; at: string }
   >(null);
@@ -81,26 +80,14 @@ export function SettingsPage({ deviceId }: SettingsPageProps) {
   }, []);
   const [profile, setProfile] = useState<UserProfile>({
     ...DEFAULT_USER_PROFILE,
-    device_id: deviceId,
+    user_id: userId,
   });
   const [syncStatus, setSyncStatus] = useState<"idle" | "syncing" | "synced" | "error">("idle");
   const [loading, setLoading] = useState(true);
   const [profileReady, setProfileReady] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [changelogVersion, setChangelogVersion] = useState(CHANGELOG[CHANGELOG.length - 1]?.version || "");
   const [appIconVariant, setAppIconVariantState] = useState<AppIconVariant>("C");
   const [previewIcon, setPreviewIcon] = useState<IconVariant | null>(null);
-
-  const copyDeviceId = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(deviceId);
-      setCopied(true);
-      toast.success("已複製 Device ID");
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      toast.error("複製失敗");
-    }
-  }, [deviceId]);
 
   // 進入頁面：先讀 Local，再從後端 fetch 最新
   useEffect(() => {
@@ -109,7 +96,7 @@ export function SettingsPage({ deviceId }: SettingsPageProps) {
     const init = async () => {
       // 1. 讀取 LocalStorage
       const stored = getLocalUserProfile();
-      const local = normalizeProfile(stored || {}, deviceId);
+      const local = normalizeProfile(stored || {}, userId);
       if (!cancelled) {
         setProfile(local);
         setLoading(false);
@@ -117,12 +104,12 @@ export function SettingsPage({ deviceId }: SettingsPageProps) {
         if (stored) setProfileReady(true);
       }
 
-      // 2. 若有 device_id，從後端取得最新 profile
-      if (deviceId) {
+      // 2. 登入後一定有 userId，從後端取得最新 profile
+      if (userId) {
         try {
-          const res = await fetchUserProfile(deviceId);
+          const res = await fetchUserProfile();
           if (!cancelled && res.success && res.profile) {
-            const merged = normalizeProfile(res.profile, deviceId);
+            const merged = normalizeProfile(res.profile, userId);
             setProfile(merged);
             saveLocalUserProfile(merged);
           }
@@ -139,7 +126,7 @@ export function SettingsPage({ deviceId }: SettingsPageProps) {
 
     init();
     return () => { cancelled = true; };
-  }, [deviceId]);
+  }, [userId]);
 
   useEffect(() => {
     try {
@@ -709,15 +696,20 @@ export function SettingsPage({ deviceId }: SettingsPageProps) {
                   : "尚未同步"}
               </span>
             </div>
-            <button
-              onClick={copyDeviceId}
-              className="flex justify-between w-full text-left hover:bg-muted/50 -mx-1 px-1 rounded transition-colors"
-            >
-              <span>Device ID</span>
-              <span className="flex items-center gap-1 text-muted-foreground/80 text-[10px] break-all text-right max-w-[60%]">
-                {deviceId}
-                {copied ? <ClipboardCheck size={10} className="shrink-0 text-green-500" /> : <Copy size={10} className="shrink-0" />}
+            <div className="flex justify-between">
+              <span>登入帳號</span>
+              <span className="text-muted-foreground/80 text-[10px] break-all text-right max-w-[60%]">
+                {user?.email}
               </span>
+            </div>
+            <button
+              onClick={() => {
+                if (window.confirm("確定要登出嗎？")) signOut();
+              }}
+              className="flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <LogOut size={12} />
+              <span>登出</span>
             </button>
             <div className="flex justify-between">
               <span>最後同步</span>

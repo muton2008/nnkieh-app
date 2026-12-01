@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Plus,
   Shield,
+  Inbox,
   ShieldOff,
   Clock,
   CalendarDays,
@@ -45,8 +46,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SkeletonBlock } from "./skeleton-block";
-import { useAdmin } from "./admin-context";
-import { AdminAuthModal } from "./admin-auth-modal";
+import { useAuth } from "./auth-provider";
+import { ChangesDrawer } from "./review-drawer";
 import { AdminWhitelistDrawer } from "./admin-whitelist-drawer";
 import { useIsMobile } from "@/hooks/use-mobile";
 
@@ -61,8 +62,8 @@ import {
   fetchSchoolCalendar,
   getLocalPrivateEvents,
   saveLocalPrivateEvents,
-  saveSchoolEvent,
-  deleteSchoolEvent,
+  submitCalendarChange,
+  fetchCalendarChanges,
 } from "@/lib/api-client";
 import { syncCalendarReminders } from "@/lib/reminders";
 import { syncExamWidgetData } from "@/lib/timetable-widget";
@@ -230,7 +231,7 @@ function computeWeekLayout(
 // --- Shared Form Fields (used in both Drawer & Dialog) ---
 
 interface EventFormFieldsProps {
-  isAdminMode: boolean;
+  isSchool: boolean;
   editingEvent: CombinedEvent | null;
   newTitle: string;
   setNewTitle: (v: string) => void;
@@ -251,7 +252,7 @@ interface EventFormFieldsProps {
 }
 
 function EventFormFields({
-  isAdminMode, editingEvent,
+  isSchool, editingEvent,
   newTitle, setNewTitle,
   newCategory, setNewCategory,
   newTargetAudience, setNewTargetAudience,
@@ -279,7 +280,7 @@ function EventFormFields({
       <div>
         <label className="text-xs text-muted-foreground font-light mb-1.5 block">分類</label>
         <div className="flex flex-wrap gap-1.5">
-          {(isAdminMode && !editingEvent?.isPrivate
+          {(isSchool
             ? (["考試", "升學", "活動", "放假", "社團", "其他"] as PrivateEventCategory[])
             : ALL_CATEGORIES
           ).map((cat) => (
@@ -299,7 +300,7 @@ function EventFormFields({
       </div>
 
       {/* 管理模式：對象人群 */}
-      {isAdminMode && !editingEvent?.isPrivate && (
+      {isSchool && (
         <div>
           <label className="text-xs text-muted-foreground font-light mb-1.5 block">對象</label>
           <div className="flex gap-1.5">
@@ -381,23 +382,52 @@ function EventFormFields({
 
 // --- Component ---
 
+const SCHOOL_CATEGORIES_UI: PrivateEventCategory[] = ["考試", "升學", "活動", "放假", "社團", "其他"];
+
+/** 新增事件時選擇：只有自己看得到（私人），或公開給全校（需另一位副會長/部長以上核准） */
+function ScopePicker({
+  value, onChange,
+}: { value: "school" | "private"; onChange: (v: "school" | "private") => void }) {
+  const options: Array<{ id: "private" | "school"; label: string; hint: string }> = [
+    { id: "private", label: "私人", hint: "只有你看得到" },
+    { id: "school", label: "公開", hint: "送出後需另一位管理員核准" },
+  ];
+  return (
+    <div>
+      <label className="text-xs text-muted-foreground font-light mb-1.5 block">事件類型</label>
+      <div className="grid grid-cols-2 gap-2">
+        {options.map((o) => (
+          <button
+            key={o.id}
+            onClick={() => onChange(o.id)}
+            className={`px-3 py-2 rounded-sm border text-left transition-all ${
+              value === o.id ? "bg-foreground text-background border-foreground" : "bg-card text-muted-foreground border-border"
+            }`}
+          >
+            <span className="block text-[12px] font-medium">{o.label}</span>
+            <span className="block text-[10px] font-light opacity-80">{o.hint}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 interface CalendarPageProps {
-  deviceId: string;
-  /** 長按盾牌時呼叫 → 開啟 ApproveDrawer (B端核准) */
-  onOpenApproveDrawer?: () => void;
-  /** 由通知導入時，指定要聚焦的日期 (YYYY-MM-DD) */
+  /** 每次增加就打開「行事曆變更」抽屜（通知點擊時使用） */
+  openReviewSignal?: number;
   focusDate?: string | null;
-  /** 每次通知觸發會遞增，避免相同日期無法再次跳轉 */
   focusDateSignal?: number;
 }
 
 export function CalendarPage({
-  deviceId,
-  onOpenApproveDrawer,
+  openReviewSignal = 0,
   focusDate,
   focusDateSignal = 0,
 }: CalendarPageProps) {
-  const { isAdminMode, session, disableAdminMode } = useAdmin();
+  const { user, isStaff, isApprover } = useAuth();
+  // 只有職員能編輯公開行事曆（每次都要另一位副會長/部長以上核准）
+  const canWriteSchool = isStaff && !user?.is_demo;
   const isMobile = useIsMobile();
   const [loading, setLoading] = useState(true);
   const [currentMonth, setCurrentMonth] = useState(dayjs());
@@ -405,7 +435,9 @@ export function CalendarPage({
   const [schoolEvents, setSchoolEvents] = useState<SchoolCalendarEvent[]>([]);
   const [privateEvents, setPrivateEvents] = useState<PrivateCalendarEvent[]>([]);
   const [showAddDialog, setShowAddDialog] = useState(false);
-  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [dialogScope, setDialogScope] = useState<"school" | "private">("private");
+  const [showChanges, setShowChanges] = useState(false);
+  const [pendingCount, setPendingCount] = useState(0);
 
   // 新增/編輯事件表單
   const [editingEvent, setEditingEvent] = useState<CombinedEvent | null>(null);
@@ -420,11 +452,42 @@ export function CalendarPage({
   const [isSaving, setIsSaving] = useState(false);
 
   // 盾牌選單
-  const [showShieldMenu, setShowShieldMenu] = useState(false);
-  const [showAdminMenu, setShowAdminMenu] = useState(false);
   const [showWhitelistDrawer, setShowWhitelistDrawer] = useState(false);
   const lastFocusSignalRef = useRef(0);
   const isViewingCurrentMonth = currentMonth.isSame(dayjs(), "month");
+  const isSchoolScope = editingEvent ? !editingEvent.isPrivate : dialogScope === "school";
+
+  /** 重新讀取全校行事曆（發布或核准後讓畫面立即更新） */
+  const reloadSchoolEvents = async () => {
+    try {
+      const res = await fetchSchoolCalendar();
+      if (res?.events) setSchoolEvents(res.events);
+    } catch (e) {
+      console.error("[CalendarPage] reload error:", e);
+    }
+  };
+
+  /** 職員：更新「待我審核」的數量（徽章） */
+  const refreshPending = useCallback(async () => {
+    if (!isApprover) {
+      setPendingCount(0);
+      return;
+    }
+    try {
+      const res = await fetchCalendarChanges("pending");
+      setPendingCount(res.changes.length);
+    } catch {
+      /* 徽章只是輔助資訊，失敗就略過 */
+    }
+  }, [isApprover]);
+
+  useEffect(() => {
+    void refreshPending();
+  }, [refreshPending]);
+
+  useEffect(() => {
+    if (openReviewSignal > 0) setShowChanges(true);
+  }, [openReviewSignal]);
 
   // --- Data Loading ---
   useEffect(() => {
@@ -534,17 +597,6 @@ export function CalendarPage({
     setSelectedDate(dayjs());
   };
 
-  // 盾牌選單操作
-  const handleInitiateAuth = () => {
-    setShowShieldMenu(false);
-    setShowAuthModal(true);
-  };
-
-  const handleOpenApprove = () => {
-    setShowShieldMenu(false);
-    onOpenApproveDrawer?.();
-  };
-
   const resetForm = () => {
     setNewTitle("");
     setNewDescription("");
@@ -554,10 +606,11 @@ export function CalendarPage({
     setNewEndTime("");
     setNewCategory("其他");
     setNewTargetAudience("全校");
+    setDialogScope("private");
     setEditingEvent(null);
   };
 
-  const openAddDialog = (isSchoolEvent = false) => {
+  const openAddDialog = () => {
     resetForm();
     setNewDate(selectedDate.format("YYYY-MM-DD"));
     setShowAddDialog(true);
@@ -574,6 +627,11 @@ export function CalendarPage({
     setNewCategory(evt.category);
     setNewTargetAudience(evt.target_audience || "全校");
     setShowAddDialog(true);
+  };
+
+  const handleScopeChange = (scope: "school" | "private") => {
+    setDialogScope(scope);
+    if (scope === "school" && !SCHOOL_CATEGORIES_UI.includes(newCategory)) setNewCategory("其他");
   };
 
   const handleSaveEvent = async () => {
@@ -598,44 +656,43 @@ export function CalendarPage({
       return;
     }
 
-    // 管理模式：儲存/新增學校事件
-    if (isAdminMode && (!editingEvent || !editingEvent.isPrivate)) {
+    // 公開事件：交給伺服器處理，進入待審核，由另一位副會長/部長以上核准後才會顯示給所有人
+    if (isSchoolScope) {
       setIsSaving(true);
       try {
-        const schoolEvt: SchoolCalendarEvent = {
-          id: editingEvent ? editingEvent.sourceId : `school_${Date.now()}`,
-          date: newDate,
-          end_date: newEndDate || newDate,
-          start_time: newStartTime || "00:00",
-          end_time: newEndTime || "23:59",
-          title: newTitle.trim(),
-          description: newDescription.trim() || null,
-          category: newCategory as EventCategory,
-          target_audience: newTargetAudience as SchoolCalendarEvent["target_audience"],
-          updated_at: new Date().toISOString(),
-          updated_by: session?.deviceId ?? "unknown",
-        };
-
-        const res = await saveSchoolEvent(schoolEvt, session);
-        const saved = res.data ? { ...schoolEvt, id: res.data.id } : schoolEvt;
-
-        // 更新本地狀態
-        if (editingEvent) {
-          setSchoolEvents((prev) =>
-            prev.map((e) => (e.id === editingEvent.sourceId ? saved : e))
-          );
+        const res = await submitCalendarChange({
+          action: editingEvent ? "update" : "create",
+          event_id: editingEvent?.sourceId,
+          event: {
+            date: newDate,
+            end_date: newEndDate || newDate,
+            start_time: newStartTime || "00:00",
+            end_time: newEndTime || "23:59",
+            title: newTitle.trim(),
+            description: newDescription.trim() || null,
+            category: newCategory as EventCategory,
+            target_audience: newTargetAudience as SchoolCalendarEvent["target_audience"],
+          },
+        });
+        if (res.status === "published") {
+          await reloadSchoolEvents();
+          toast({ title: "已發布" });
         } else {
-          setSchoolEvents((prev) => [...prev, saved]);
+          toast({
+            title: "已送出，等待審核",
+            description: "經另一位副會長/部長以上核准後，才會顯示給所有人。",
+          });
         }
       } catch (e) {
-        console.error("[CalendarPage] save school event error:", e);
+        console.error("[CalendarPage] submit school event error:", e);
         toast({
-          title: "儲存失敗",
-          description: "請稍後再試，或重新進行管理員授權。",
+          title: "送出失敗",
+          description: e instanceof Error ? e.message : "請稍後再試。",
         });
-      } finally {
         setIsSaving(false);
+        return;
       }
+      setIsSaving(false);
     } else {
       // 一般用戶/私人事件
       const event: PrivateCalendarEvent = {
@@ -664,24 +721,33 @@ export function CalendarPage({
   };
 
   const handleDeleteEvent = async (evt: CombinedEvent) => {
-    if (!confirm(`確定要刪除「${evt.title}」嗎？`)) return;
+    const message = evt.isPrivate
+      ? `確定要刪除「${evt.title}」嗎？`
+      : `確定要申請刪除「${evt.title}」嗎？需經另一位副會長/部長以上核准後才會生效。`;
+    if (!confirm(message)) return;
 
     if (evt.isPrivate) {
       const updated = privateEvents.filter((e) => e.id !== evt.sourceId);
       setPrivateEvents(updated);
       saveLocalPrivateEvents(updated);
-    } else if (isAdminMode) {
-      // 管理模式：刪除學校事件
+    } else {
+      // 公開事件：職員直接刪除；一般使用者送出刪除申請
       try {
-        const res = await deleteSchoolEvent(evt.sourceId!, session);
-        if (res.success) {
-          setSchoolEvents((prev) => prev.filter((e) => e.id !== evt.sourceId));
+        const res = await submitCalendarChange({ action: "delete", event_id: evt.sourceId! });
+        if (res.status === "published") {
+          await reloadSchoolEvents();
+          toast({ title: "已刪除" });
+        } else {
+          toast({
+            title: "已送出刪除申請",
+            description: "經另一位副會長/部長以上核准後才會生效。",
+          });
         }
       } catch (e) {
         console.error("[CalendarPage] delete error:", e);
         toast({
           title: "刪除失敗",
-          description: "請稍後再試。",
+          description: e instanceof Error ? e.message : "請稍後再試。",
         });
       }
     }
@@ -710,97 +776,32 @@ export function CalendarPage({
             <h1 className="font-serif text-xl font-semibold text-foreground">行事曆</h1>
             <p className="text-xs text-muted-foreground font-light mt-0.5">校園與個人行程</p>
           </div>
-          {/* 盾牌圖示：隱形入口 */}
-          {isAdminMode ? (
-            <Popover open={showAdminMenu} onOpenChange={setShowAdminMenu}>
-              <PopoverTrigger asChild>
-                <button
-                  className="p-2 text-amber-500 hover:text-amber-600 transition-colors"
-                  aria-label="管理選項"
-                >
-                  <Shield size={18} strokeWidth={1.5} className="fill-amber-100" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent
-                align="end"
-                sideOffset={4}
-                className="w-44 p-1.5 rounded-sm"
-              >
-                {!session?.review && (session?.role === 'super_admin' || session?.role === 'admin') && (
-                  <button
-                    onClick={() => { setShowAdminMenu(false); setShowWhitelistDrawer(true); }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-[12px] text-foreground rounded-sm hover:bg-foreground/5 transition-colors"
-                  >
-                    <Users size={13} strokeWidth={1.5} className="text-muted-foreground" />
-                    <span className="font-light">管理白名單</span>
-                  </button>
-                )}
-                <button
-                  onClick={() => { setShowAdminMenu(false); disableAdminMode(); }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 text-[12px] text-foreground rounded-sm hover:bg-foreground/5 transition-colors"
-                >
-                  <LogOut size={13} strokeWidth={1.5} className="text-muted-foreground" />
-                  <span className="font-light">{session?.review ? "退出體驗模式" : "退出管理模式"}</span>
-                </button>
-              </PopoverContent>
-            </Popover>
-          ) : (
-            <Popover open={showShieldMenu} onOpenChange={setShowShieldMenu}>
-              <PopoverTrigger asChild>
-                <button
-                  className="p-2 text-muted-foreground/20 hover:text-muted-foreground/40 transition-colors"
-                  aria-label="管理員授權"
-                >
-                  <Shield size={18} strokeWidth={1.5} />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent
-                align="end"
-                sideOffset={4}
-                className="w-44 p-1.5 rounded-sm"
-              >
-                <button
-                  onClick={handleInitiateAuth}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 text-[12px] text-foreground rounded-sm hover:bg-foreground/5 transition-colors"
-                >
-                  <Send size={13} strokeWidth={1.5} className="text-muted-foreground" />
-                  <span className="font-light">發起授權請求</span>
-                </button>
-                <button
-                  onClick={handleOpenApprove}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 text-[12px] text-foreground rounded-sm hover:bg-foreground/5 transition-colors"
-                >
-                  <KeyRound size={13} strokeWidth={1.5} className="text-muted-foreground" />
-                  <span className="font-light">輸入挑戰碼</span>
-                </button>
-              </PopoverContent>
-            </Popover>
-          )}
-        </div>
-        {/* Admin mode banner */}
-        <AnimatePresence>
-          {isAdminMode && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={{ opacity: 0, height: 0 }}
-              className="overflow-hidden"
+          <div className="flex items-center gap-1">
+            {isStaff && (
+              <button
+              onClick={() => setShowChanges(true)}
+              className="relative p-2 text-muted-foreground hover:text-foreground transition-colors"
+              aria-label="行事曆變更"
             >
-              <div className="flex items-center gap-2 mt-2 px-3 py-2 bg-amber-50 border border-amber-200 rounded-sm">
-                <Shield size={12} className="text-amber-600" />
-                <span className="text-[11px] text-amber-700 font-light">
-                  {session?.review ? "體驗模式" : "管理模式已啟用"} · {session?.role}
+              <Inbox size={18} strokeWidth={1.5} />
+              {pendingCount > 0 && (
+                <span className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] leading-4 text-center">
+                  {pendingCount}
                 </span>
-                <button
-                  onClick={disableAdminMode}
-                  className="ml-auto text-[10px] text-amber-500 hover:text-amber-700 font-light"
-                >
-                  <ShieldOff size={12} />
-                </button>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+              )}
+            </button>
+            )}
+            {(user?.role === "super_admin" || user?.role === "admin") && !user.is_demo && (
+              <button
+                onClick={() => setShowWhitelistDrawer(true)}
+                className="p-2 text-muted-foreground hover:text-foreground transition-colors"
+                aria-label="職員管理"
+              >
+                <Users size={18} strokeWidth={1.5} />
+              </button>
+            )}
+          </div>
+        </div>
       </header>
 
       {/* Month Navigator */}
@@ -952,13 +953,12 @@ export function CalendarPage({
               <div
                 key={evt.id}
                 className={`bg-card border border-border rounded-sm px-4 py-3 flex items-start gap-3 group active:bg-foreground/[0.02] transition-colors ${
-                  isAdminMode && !evt.isPrivate ? "cursor-pointer hover:border-amber-300" : ""
+                  canWriteSchool && !evt.isPrivate ? "cursor-pointer hover:border-amber-300" : ""
                 } ${
                   evt.isPrivate ? "cursor-pointer hover:border-violet-300" : ""
                 }`}
                 onClick={() => {
-                  if (isAdminMode && !evt.isPrivate) openEditDialog(evt);
-                  else if (evt.isPrivate) openEditDialog(evt);
+                  if (evt.isPrivate || canWriteSchool) openEditDialog(evt);
                 }}
               >
                 <span
@@ -1012,8 +1012,8 @@ export function CalendarPage({
                 </div>
                 {/* 操作按鈕 */}
                 <div className="flex flex-col gap-1 flex-shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all">
-                  {/* 管理模式下：公開事件可編輯/刪除 */}
-                  {isAdminMode && !evt.isPrivate && (
+                  {/* 公開事件：職員直接修改，一般使用者送出申請 */}
+                  {canWriteSchool && !evt.isPrivate && (
                     <>
                       <button
                         onClick={(e) => { e.stopPropagation(); openEditDialog(evt); }}
@@ -1097,18 +1097,16 @@ export function CalendarPage({
       {/* FAB — 新增事件（管理模式下用 amber 色） */}
       <AnimatePresence>
         <motion.button
-          key={isAdminMode ? "admin-fab" : "user-fab"}
+          key="add-fab"
           initial={{ scale: 0, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           exit={{ scale: 0, opacity: 0 }}
           transition={{ type: "spring", stiffness: 400, damping: 20 }}
           onClick={() => openAddDialog()}
           className={`fixed bottom-[calc(6rem+env(safe-area-inset-bottom,0px))] right-5 z-20 w-12 h-12 flex items-center justify-center rounded-full shadow-lg hover:shadow-xl active:scale-95 transition-shadow ${
-            isAdminMode
-              ? "bg-amber-500 text-white"
-              : "bg-foreground text-background"
+            "bg-foreground text-background"
           }`}
-          aria-label={isAdminMode ? "新增學校事件" : "新增私人事件"}
+          aria-label="新增事件"
         >
           <Plus size={22} strokeWidth={2} />
         </motion.button>
@@ -1120,18 +1118,21 @@ export function CalendarPage({
           <DrawerContent className="rounded-t-xl">
             <DrawerHeader className="px-5 pt-2 pb-3 text-left">
               <DrawerTitle className="font-serif text-lg text-foreground">
-                {editingEvent ? "編輯事件" : isAdminMode ? "新增學校事件" : "新增私人事件"}
+                {editingEvent ? (isSchoolScope ? "修改公開事件" : "編輯事件") : isSchoolScope ? "新增公開事件" : "新增私人事件"}
               </DrawerTitle>
-              {isAdminMode && !editingEvent?.isPrivate && (
+              {isSchoolScope && (
                 <DrawerDescription className="text-[11px] text-amber-600 font-light">
-                  此事件將公開給所有使用者
+                  送出後需經另一位副會長/部長以上核准，通過後才會顯示給所有人
                 </DrawerDescription>
               )}
             </DrawerHeader>
 
             <div className="px-5 py-3 space-y-4 border-t border-dashed border-border max-h-[55vh] overflow-y-auto overscroll-contain">
+              {!editingEvent && canWriteSchool && (
+                <ScopePicker value={dialogScope} onChange={handleScopeChange} />
+              )}
               <EventFormFields
-                isAdminMode={isAdminMode}
+                isSchool={isSchoolScope}
                 editingEvent={editingEvent}
                 newTitle={newTitle}
                 setNewTitle={setNewTitle}
@@ -1164,10 +1165,10 @@ export function CalendarPage({
                 onClick={handleSaveEvent}
                 disabled={!newTitle.trim() || !newDate || isSaving}
                 className={`flex-1 rounded-sm h-11 ${
-                  isAdminMode && !editingEvent?.isPrivate ? "bg-amber-500 hover:bg-amber-600" : ""
+                  isSchoolScope ? "bg-amber-500 hover:bg-amber-600" : ""
                 }`}
               >
-                {isSaving ? "儲存中..." : editingEvent ? "儲存" : "新增"}
+                {isSaving ? "送出中..." : isSchoolScope ? "送出審核" : editingEvent ? "儲存" : "新增"}
               </Button>
             </DrawerFooter>
           </DrawerContent>
@@ -1177,18 +1178,21 @@ export function CalendarPage({
           <DialogContent className="w-[95vw] max-w-[420px] rounded-sm p-0 gap-0">
             <DialogHeader className="px-5 pt-5 pb-3">
               <DialogTitle className="font-serif text-lg text-foreground">
-                {editingEvent ? "編輯事件" : isAdminMode ? "新增學校事件" : "新增私人事件"}
+                {editingEvent ? (isSchoolScope ? "修改公開事件" : "編輯事件") : isSchoolScope ? "新增公開事件" : "新增私人事件"}
               </DialogTitle>
-              {isAdminMode && !editingEvent?.isPrivate && (
+              {isSchoolScope && (
                 <DialogDescription className="text-[11px] text-amber-600 font-light">
-                  此事件將公開給所有使用者
+                  送出後需經另一位副會長/部長以上核准，通過後才會顯示給所有人
                 </DialogDescription>
               )}
             </DialogHeader>
 
             <div className="px-5 py-4 space-y-4 border-t border-dashed border-border max-h-[60vh] overflow-y-auto">
+              {!editingEvent && canWriteSchool && (
+                <ScopePicker value={dialogScope} onChange={handleScopeChange} />
+              )}
               <EventFormFields
-                isAdminMode={isAdminMode}
+                isSchool={isSchoolScope}
                 editingEvent={editingEvent}
                 newTitle={newTitle}
                 setNewTitle={setNewTitle}
@@ -1221,21 +1225,25 @@ export function CalendarPage({
                 onClick={handleSaveEvent}
                 disabled={!newTitle.trim() || !newDate || isSaving}
                 className={`flex-1 rounded-sm ${
-                  isAdminMode && !editingEvent?.isPrivate ? "bg-amber-500 hover:bg-amber-600" : ""
+                  isSchoolScope ? "bg-amber-500 hover:bg-amber-600" : ""
                 }`}
               >
-                {isSaving ? "儲存中..." : editingEvent ? "儲存" : "新增"}
+                {isSaving ? "送出中..." : isSchoolScope ? "送出審核" : editingEvent ? "儲存" : "新增"}
               </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
       )}
 
-      {/* A端：管理員授權彈窗 */}
-      <AdminAuthModal
-        open={showAuthModal}
-        onOpenChange={setShowAuthModal}
-        deviceId={deviceId}
+      {/* 行事曆變更：待我審核（職員）／我的申請 */}
+      <ChangesDrawer
+        open={showChanges}
+        onOpenChange={setShowChanges}
+        events={schoolEvents}
+        onChanged={() => {
+          void reloadSchoolEvents();
+          void refreshPending();
+        }}
       />
 
       {/* 白名單管理 Drawer */}

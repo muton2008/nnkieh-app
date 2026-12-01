@@ -1,3 +1,5 @@
+> **注意**：登入與權限機制已改為學校 Google 帳號，本文件中關於 device_id、雙人驗證、WebAuthn 的內容已過時，請看 [AUTH.md](./AUTH.md)。
+
 # 安全指南 (Security Guide)
 
 本文件描述專案的安全模型、已知風險與開發時的安全守則。

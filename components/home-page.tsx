@@ -19,6 +19,7 @@ import { getLocalUserProfile, saveLocalUserProfile, syncUserProfile } from "@/li
 import { fetchTimetable, fetchSchoolCalendar } from "@/lib/api-client";
 import { syncExamWidgetData } from "@/lib/timetable-widget";
 import { getFCMToken } from "@/lib/firebase";
+import { useCurrentUser } from "@/components/auth-provider";
 import { supportsTopicSubscriptions } from "@/lib/fcm-topics";
 
 // --- Types ---
@@ -90,18 +91,18 @@ function getTodayWeekdayKey(d: Date): string {
 }
 
 interface HomePageProps {
-  deviceId: string;
   onNavigate: (tab: TabId) => void;
 }
 
-export function HomePage({ deviceId, onNavigate }: HomePageProps) {
+export function HomePage({ onNavigate }: HomePageProps) {
+  const userId = useCurrentUser().id;
   const [loading, setLoading] = useState(true);
   const [message] = useState(getRandomMessage);
   const [todaySchedule, setTodaySchedule] = useState<TodayScheduleItem[]>([]);
   const [upcomingEvents, setUpcomingEvents] = useState<SchoolCalendarEvent[]>([]);
   const [profile, setProfile] = useState<UserProfile>({
     ...DEFAULT_USER_PROFILE,
-    device_id: deviceId,
+    user_id: userId,
   });
   const [profileReady, setProfileReady] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -143,13 +144,13 @@ export function HomePage({ deviceId, onNavigate }: HomePageProps) {
           ? {
               ...DEFAULT_USER_PROFILE,
               ...storedProfile,
-              device_id: deviceId,
+              user_id: userId,
               notify_categories:
                 storedProfile.notify_categories ?? DEFAULT_USER_PROFILE.notify_categories,
             }
           : {
               ...DEFAULT_USER_PROFILE,
-              device_id: deviceId,
+              user_id: userId,
             };
         setProfile(initialProfile);
         setProfileReady(true);
@@ -260,11 +261,11 @@ export function HomePage({ deviceId, onNavigate }: HomePageProps) {
 
     loadData();
     return () => { cancelled = true; };
-  }, [deviceId, processScheduleData, targetDateInfo]);
+  }, [userId, processScheduleData, targetDateInfo]);
 
   // 自動檢查和更新 FCM Token
   useEffect(() => {
-    if (loading || !profileReady || !profile.device_id) return;
+    if (loading || !profileReady || !profile.user_id) return;
 
     const refreshFCMToken = async () => {
       try {

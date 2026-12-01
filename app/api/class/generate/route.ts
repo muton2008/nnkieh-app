@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { customAlphabet } from 'nanoid';
+import { requireUser, routeError } from '@/lib/auth-server';
 import type { GenerateCodeRequest, GenerateCodeResponse } from '@/lib/types/api';
 
 // 定義易讀的字典（排除容易混淆的字元如 0, O, I, 1）
@@ -9,8 +10,8 @@ const nanoid = customAlphabet(alphabet, 7);
 
 export async function POST(request: Request) {
   try {
-    const { device_id, schedule, class_name } = await request.json() as GenerateCodeRequest;
-    if (!device_id) return NextResponse.json({ success: false, message: "缺少裝置識別碼" }, { status: 400 });
+    const user = await requireUser(request, { writable: true });
+    const { schedule, class_name } = await request.json() as GenerateCodeRequest;
 
     const supabase = await createClient();
 
@@ -26,7 +27,7 @@ export async function POST(request: Request) {
     const { data: existing } = await supabase
       .from('classes')
       .select('invite_code, created_at')
-      .eq('creator_device_id', device_id)
+      .eq('creator_user_id', user.id)
       .eq('semester_tag', semester_tag)
       .maybeSingle();
 
@@ -45,7 +46,7 @@ export async function POST(request: Request) {
     // 4. 寫入資料庫
     const { data, error } = await supabase.from('classes').insert([{
       invite_code: newCode,
-      creator_device_id: device_id,
+      creator_user_id: user.id,
       semester_tag: semester_tag,
       class_name: class_name || "新班級",
       schedule: schedule || {}
@@ -59,7 +60,7 @@ export async function POST(request: Request) {
       created_at: data.created_at
     } as GenerateCodeResponse);
 
-  } catch (error: any) {
-    return NextResponse.json({ success: false, message: error.message }, { status: 500 });
+  } catch (error) {
+    return routeError(error, 'Class Generate');
   }
 }

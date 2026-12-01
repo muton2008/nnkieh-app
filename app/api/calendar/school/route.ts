@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { requireUser, routeError } from "@/lib/auth-server";
 
 /** 取得當前學期的起迄日期 */
 function getSemesterBounds() {
@@ -20,6 +21,7 @@ function getSemesterBounds() {
 
 export async function GET(request: Request) {
   try {
+    await requireUser(request);
     const { searchParams } = new URL(request.url);
     let start = searchParams.get("start_date");
     let end = searchParams.get("end_date");
@@ -43,7 +45,7 @@ export async function GET(request: Request) {
 
     const { data, error } = await query;
 
-    if (error) return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    if (error) throw error;
 
     return NextResponse.json({
       success: true,
@@ -52,6 +54,6 @@ export async function GET(request: Request) {
     });
 
   } catch (err) {
-    return NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 });
+    return routeError(err, "Calendar GET");
   }
 }

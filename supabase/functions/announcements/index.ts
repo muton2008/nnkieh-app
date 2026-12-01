@@ -35,7 +35,7 @@ interface DatabaseAnnouncement {
 type SchoolDivision = "no disturb" | "junior" | "high" | "all";
 
 interface UserProfile {
-  device_id: string;
+  user_id: string;
   division: SchoolDivision;
   notify_all: boolean;
   notify_categories?: number[];
@@ -972,7 +972,7 @@ async function runTask(
 
         const { data: users, error: usersError } = await supabase
           .from("user_profiles")
-          .select("device_id, division, notify_all, notify_categories, fcm_token")
+          .select("user_id, division, notify_all, notify_categories, fcm_token")
           .not("fcm_token", "is", null);
 
         if (usersError) {
@@ -982,7 +982,7 @@ async function runTask(
 
           for (const user of users) {
             const userProfile: UserProfile = {
-              device_id: user.device_id,
+              user_id: user.user_id,
               division: user.division as SchoolDivision,
               notify_all: user.notify_all,
               notify_categories: user.notify_categories || [],

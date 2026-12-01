@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { requireUser, routeError } from '@/lib/auth-server';
 import type { JoinClassRequest, JoinClassResponse } from '@/lib/types/api';
 
 export async function POST(request: Request) {
   try {
+    await requireUser(request);
     const { invite_code } = await request.json() as JoinClassRequest;
 
     if (!invite_code) {
@@ -37,11 +39,7 @@ export async function POST(request: Request) {
       message: `已成功加入 ${data.class_name}`
     } as JoinClassResponse);
 
-  } catch (error: any) {
-    console.error("Error in /api/class/join:", error);
-    return NextResponse.json({ 
-      success: false, 
-      message: "伺服器錯誤，請稍後再試" 
-    }, { status: 500 });
+  } catch (error) {
+    return routeError(error, 'Class Join');
   }
 }

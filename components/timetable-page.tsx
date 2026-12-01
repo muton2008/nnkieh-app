@@ -120,11 +120,7 @@ const getDayDateWithOffset = (dayIndex: number, weekOffset: number) => {
 // Private notes localStorage type
 type PrivateNoteStore = Record<string, Record<number, privateNote[]>>;
 
-interface TimetablePageProps {
-  deviceId: string;
-}
-
-export function TimetablePage({ deviceId }: TimetablePageProps) {
+export function TimetablePage() {
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [schedule, setSchedule] = useState<WeekSchedule>({});
@@ -594,13 +590,13 @@ export function TimetablePage({ deviceId }: TimetablePageProps) {
     if (isGenerating) return;
     setIsGenerating(true);
 
-    const res = await generateClassCode({ device_id: deviceId , schedule: schedule, class_name: className }) as GenerateCodeResponse;
+    const res = await generateClassCode({ schedule: schedule, class_name: className }) as GenerateCodeResponse;
     if (res.success) {
       setInviteCode(res.invite_code);
       localStorage.setItem("invite_code", res.invite_code);
     }
     setIsGenerating(false);
-  }, [deviceId, schedule, className, isGenerating]);
+  }, [schedule, className, isGenerating]);
 
   const handleCopyCode = useCallback(() => {
     if (inviteCode) {
@@ -639,7 +635,7 @@ export function TimetablePage({ deviceId }: TimetablePageProps) {
     // 通知後端刪除課表（僅建立者會成功刪除）
     if (inviteCode) {
       try {
-        await leaveClass({ invite_code: inviteCode, device_id: deviceId });
+        await leaveClass({ invite_code: inviteCode });
       } catch (e) {
         console.error("[TimetablePage] leaveClass error:", e);
       }
@@ -654,7 +650,7 @@ export function TimetablePage({ deviceId }: TimetablePageProps) {
     setPrivateNotes({});
     setShowLeaveDialog(false);
     syncWidgetData({}, "我的課表");
-  }, [inviteCode, deviceId]);
+  }, [inviteCode]);
 
   // Load class code from localStorage
   useEffect(() => {

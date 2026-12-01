@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { requireUser, routeError } from '@/lib/auth-server';
 import type { FetchAnnouncementsResponse } from "@/lib/types/api";
 
 const PAGE_SIZE = 20;
@@ -20,6 +21,11 @@ function parseTabParam(raw: string | null): "all" | "important" | number {
 }
 
 export async function GET(request: Request) {
+  try {
+    await requireUser(request);
+  } catch (error) {
+    return routeError(error, 'Announcements Auth');
+  }
   const { searchParams} = new URL(request.url);
   
   const queryText = searchParams.get('q')?.trim()

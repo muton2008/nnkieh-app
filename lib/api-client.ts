@@ -18,26 +18,21 @@ import {
   SyncUserProfileRequest,
   SyncUserProfileResponse,
   GetUserProfileResponse,
-  RegisterDeviceRequest,
-  RegisterDeviceResponse,
-  CreateAuthRequest,
-  CreateAuthResponse,
-  ApproveAuthRequest,
-  ApproveAuthResponse,
-  CheckAuthStatusResponse,
-  FetchPendingRequestsRequest,
-  FetchPendingRequestsResponse,
-  SaveSchoolCalendarResponse,
-  WebAuthnAuthOptionsResponse,
-  WebAuthnPendingOptionsResponse,
-  WebAuthnRequestOptionsResponse,
-  WebAuthnRegistrationOptionsResponse,
-  WebAuthnRegistrationStatusResponse,
-  WebAuthnRegistrationVerifyRequest,
-  WebAuthnRegistrationVerifyResponse,
+  GoogleLoginRequest,
+  LoginResponse,
+  SubmitCalendarChangeRequest,
+  SubmitCalendarChangeResponse,
+  FetchCalendarChangesResponse,
+  ReviewCalendarChangeRequest,
+  ReviewCalendarChangeResponse,
+  ManageStaffRequest,
+  ManageStaffResponse,
+  FetchStaffResponse,
+  HandoverRequest,
+  HandoverResponse,
 } from "@/lib/types/api";
-import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
-import { SchoolCalendarEvent, PrivateCalendarEvent, AdminSession } from "@/lib/types/calendar";
+import { PrivateCalendarEvent } from "@/lib/types/calendar";
+import { getAuthToken, clearSession, AUTH_EXPIRED_EVENT } from "@/lib/auth-client";
 import { APP_VERSION } from "./version";
 import { getApiBaseUrl } from "./platform";
 
@@ -75,23 +70,33 @@ function setCachedData<T>(key: string, data: T): void {
   localStorage.setItem(key, JSON.stringify({ data, timestamp: Date.now() }));
 }
 
-/** 統一 Fetch 工具（自動加上平台對應的 base URL） */
+function authHeaders(): Record<string, string> {
+  const token = getAuthToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/** 登入已失效：清掉本機 Session 並通知畫面回到登入頁 */
+function handleUnauthorized(hadToken: boolean) {
+  if (!hadToken || typeof window === "undefined") return;
+  clearSession();
+  window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+}
+
+/** 統一 Fetch 工具（自動加上平台對應的 base URL 與登入 token） */
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const baseUrl = getApiBaseUrl();
   const fullUrl = url.startsWith('http') ? url : `${baseUrl}${url}`;
+  const hadToken = !!getAuthToken();
   const res = await fetch(fullUrl, {
     ...options,
-    headers: { "Content-Type": "application/json", ...options?.headers },
+    headers: { "Content-Type": "application/json", ...authHeaders(), ...options?.headers },
   });
   if (!res.ok) {
     let body: Record<string, unknown> = {};
     try { body = await res.json(); } catch { /* ignore */ }
     const serverMessage = (body?.message as string) || "";
 
-    // 401：自動清除過期的 admin session
-    if (res.status === 401 && typeof window !== "undefined") {
-      sessionStorage.removeItem("admin_session");
-    }
+    if (res.status === 401) handleUnauthorized(hadToken);
 
     throw new ApiError(
       serverMessage || `API Error: ${res.status}`,
@@ -106,10 +111,13 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 async function rawRequest(url: string, options?: RequestInit): Promise<Response> {
   const baseUrl = getApiBaseUrl();
   const fullUrl = url.startsWith('http') ? url : `${baseUrl}${url}`;
-  return fetch(fullUrl, {
+  const hadToken = !!getAuthToken();
+  const res = await fetch(fullUrl, {
     ...options,
-    headers: { "Content-Type": "application/json", ...options?.headers },
+    headers: { "Content-Type": "application/json", ...authHeaders(), ...options?.headers },
   });
+  if (res.status === 401) handleUnauthorized(hadToken);
+  return res;
 }
 
 // ============================================================
@@ -135,17 +143,9 @@ export async function syncUserProfile(profile: UserProfile): Promise<SyncUserPro
   });
 }
 
-/** 從後端取得使用者個人資料 */
-export async function fetchUserProfile(device_id: string): Promise<GetUserProfileResponse> {
-  return request<GetUserProfileResponse>(`/api/user/profile?device_id=${encodeURIComponent(device_id)}`);
-}
-
-/** 向後端註冊裝置（首次啟動時呼叫） */
-export async function registerDevice(device_id: string): Promise<RegisterDeviceResponse> {
-  return request<RegisterDeviceResponse>("/api/user/device/register", {
-    method: "POST",
-    body: JSON.stringify({ device_id } as RegisterDeviceRequest),
-  });
+/** 從後端取得「我自己」的個人資料 */
+export async function fetchUserProfile(): Promise<GetUserProfileResponse> {
+  return request<GetUserProfileResponse>("/api/user/profile");
 }
 
 // ============================================================
@@ -186,7 +186,7 @@ export async function joinClass(req: JoinClassRequest): Promise<JoinClassRespons
 }
 
 /** 建立者退出班級 — 從資料庫刪除該課表 */
-export async function leaveClass(req: { invite_code: string; device_id: string }): Promise<{ success: boolean; message?: string }> {
+export async function leaveClass(req: { invite_code: string }): Promise<{ success: boolean; message?: string }> {
   return request<{ success: boolean; message?: string }>("/api/class/leave", {
     method: "POST",
     body: JSON.stringify(req),
@@ -279,247 +279,89 @@ export async function fetchSchoolCalendar(start?: string, end?: string): Promise
   return data;
 }
 
-/** [管理員] 儲存學校事件 */
-export async function saveSchoolEvent(
-  event: SchoolCalendarEvent,
-  sessionOverride?: AdminSession | null
-): Promise<SaveSchoolCalendarResponse> {
-  const session = sessionOverride ?? getAdminSession();
-  if (!session) throw new Error("無效的管理員授權");
-  if (!session.accessToken) throw new Error("授權憑證不存在，請重新進行雙人驗證");
-
-  return request<SaveSchoolCalendarResponse>("/api/calendar/school/save", {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${session.accessToken}`,
-      "X-Device-ID": session.deviceId // 增加 Device ID 綁定校驗
-    },
-    body: JSON.stringify({ event }),
-  });
+/** 清除行事曆快取（送出或審核後，讓畫面立刻讀到最新內容） */
+export function clearCalendarCache(): void {
+  if (typeof window === "undefined") return;
+  Object.keys(localStorage)
+    .filter((k) => k.startsWith("cache_calendar_"))
+    .forEach((k) => localStorage.removeItem(k));
 }
 
-/** [管理員] 刪除學校事件 */
-export async function deleteSchoolEvent(
-  eventId: string,
-  sessionOverride?: AdminSession | null
-): Promise<{ success: boolean }> {
-  const session = sessionOverride ?? getAdminSession();
-  if (!session) throw new Error("無效的管理員授權");
-
-  return request<{ success: boolean }>("/api/calendar/school/delete", {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${session.accessToken}`,
-      "X-Device-ID": session.deviceId,
-    },
-    body: JSON.stringify({ event_id: eventId }),
-  });
-}
-
-// --- 授權相關 (Auth) ---
-
-/** 取得存放在 SessionStorage 的授權資訊 */
-export function getAdminSession(): AdminSession | null {
-  if (typeof window === "undefined") return null;
-  const raw = sessionStorage.getItem("admin_session");
-  if (!raw) return null;
-  const session = JSON.parse(raw) as AdminSession;
-  
-  // 檢查是否過期
-  if (Date.now() > session.expiresAt) {
-    sessionStorage.removeItem("admin_session");
-    return null;
-  }
-  return session;
-}
-
-/** 發起雙人授權請求 */
-export async function createPeerAuth(
-  deviceId: string,
-  webauthnAssertion: AuthenticationResponseJSON
-): Promise<CreateAuthResponse> {
-  const req: CreateAuthRequest = {
-    device_id: deviceId,
-    webauthn_assertion: webauthnAssertion,
-  };
-
-  return request<CreateAuthResponse>("/api/auth/request", {
+/** 送出行事曆變更：職員直接發布，一般使用者進入待審核 */
+export async function submitCalendarChange(
+  req: SubmitCalendarChangeRequest
+): Promise<SubmitCalendarChangeResponse> {
+  const res = await request<SubmitCalendarChangeResponse>("/api/calendar/changes", {
     method: "POST",
     body: JSON.stringify(req),
   });
-}
-
-function getOptionalAdminHeaders(expectedDeviceId: string): HeadersInit | undefined {
-  const session = getAdminSession();
-  if (!session) return undefined;
-  if (session.deviceId !== expectedDeviceId) return undefined;
-  return {
-    Authorization: `Bearer ${session.accessToken}`,
-    "X-Device-ID": session.deviceId,
-  };
-}
-
-/** 取得發起授權流程需要的 WebAuthn 驗證 options */
-export async function getWebAuthnRequestOptions(
-  adminDeviceId: string
-): Promise<WebAuthnRequestOptionsResponse> {
-  return request<WebAuthnRequestOptionsResponse>("/api/auth/webauthn/request/options", {
-    method: "POST",
-    body: JSON.stringify({ admin_device_id: adminDeviceId }),
-  });
-}
-
-/** 審核授權請求 (授權端 Admin 用)，需要分辨 400/409/423 所以用 rawRequest */
-export async function approvePeerAuth(
-  requestId: string,
-  inputCode: string,
-  adminDeviceId: string,
-  webauthnAssertion?: AuthenticationResponseJSON
-): Promise<ApproveAuthResponse & { status: number }> {
-  const req: ApproveAuthRequest = {
-    requestId,
-    inputCode,
-    admin_device_id: adminDeviceId,
-    ...(webauthnAssertion ? { webauthn_assertion: webauthnAssertion } : {}),
-  };
-  const res = await rawRequest("/api/auth/approve", {
-    method: "POST",
-    body: JSON.stringify(req),
-  });
-  const data: ApproveAuthResponse = await res.json();
-  return { ...data, status: res.status };
-}
-
-/** 取得待核准的授權請求列表 */
-export async function fetchPendingRequests(
-  adminDeviceId: string
-): Promise<FetchPendingRequestsResponse> {
-  const payload: FetchPendingRequestsRequest = {
-    admin_device_id: adminDeviceId,
-  };
-
-  return request<FetchPendingRequestsResponse>("/api/auth/pending", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-/** 取得 WebAuthn 註冊 options */
-export async function getWebAuthnRegistrationOptions(
-  adminDeviceId: string,
-  bootstrapToken?: string
-): Promise<WebAuthnRegistrationOptionsResponse> {
-  return request<WebAuthnRegistrationOptionsResponse>("/api/auth/webauthn/register/options", {
-    method: "POST",
-    headers: getOptionalAdminHeaders(adminDeviceId),
-    body: JSON.stringify({
-      admin_device_id: adminDeviceId,
-      ...(bootstrapToken ? { bootstrap_token: bootstrapToken } : {}),
-    }),
-  });
-}
-
-/** 驗證 WebAuthn 註冊結果 */
-export async function verifyWebAuthnRegistration(
-  payload: WebAuthnRegistrationVerifyRequest
-): Promise<WebAuthnRegistrationVerifyResponse> {
-  return request<WebAuthnRegistrationVerifyResponse>("/api/auth/webauthn/register/verify", {
-    method: "POST",
-    headers: getOptionalAdminHeaders(payload.admin_device_id),
-    body: JSON.stringify(payload),
-  });
-}
-
-/** 取得核准流程需要的 WebAuthn 驗證 options */
-export async function getWebAuthnAuthOptions(
-  requestId: string,
-  adminDeviceId: string
-): Promise<WebAuthnAuthOptionsResponse> {
-  return request<WebAuthnAuthOptionsResponse>("/api/auth/webauthn/auth/options", {
-    method: "POST",
-    body: JSON.stringify({ requestId, admin_device_id: adminDeviceId }),
-  });
-}
-
-/** 取得待核准清單前的 WebAuthn 驗證 options */
-export async function getWebAuthnPendingOptions(
-  adminDeviceId: string
-): Promise<WebAuthnPendingOptionsResponse> {
-  return request<WebAuthnPendingOptionsResponse>("/api/auth/webauthn/pending/options", {
-    method: "POST",
-    body: JSON.stringify({ admin_device_id: adminDeviceId }),
-  });
-}
-
-/** 輪詢或檢查授權狀態 (發起端 Editor 用) */
-export async function checkAuthStatus(
-  requestId: string,
-  deviceId: string,
-  pollToken: string
-): Promise<CheckAuthStatusResponse> {
-  const res = await request<CheckAuthStatusResponse>("/api/auth/status", {
-    method: "POST",
-    body: JSON.stringify({
-      request_id: requestId,
-      device_id: deviceId,
-      poll_token: pollToken,
-    }),
-  });
-  
-  // 如果成功拿到 Session (JWT)，直接存入 sessionStorage
-  if (res.success && res.session) {
-    sessionStorage.setItem("admin_session", JSON.stringify(res.session));
-  }
+  if (res.status === "published") clearCalendarCache();
   return res;
 }
 
-// --- 管理員白名單 (Admin Whitelist) ---
+/** scope = mine：我送出的申請；pending：等待我審核的申請（職員） */
+export async function fetchCalendarChanges(
+  scope: "mine" | "pending"
+): Promise<FetchCalendarChangesResponse> {
+  return request<FetchCalendarChangesResponse>(`/api/calendar/changes?scope=${scope}`);
+}
 
-import type {
-  ManageAdminWhitelistRequest,
-  ManageAdminWhitelistResponse,
-  FetchAdminWhitelistResponse,
-  HandoverRequest,
-  HandoverResponse,
-} from "@/lib/types/api";
+/** 審核（approve / reject）或撤回（withdraw）一筆變更 */
+export async function reviewCalendarChange(
+  id: string,
+  req: ReviewCalendarChangeRequest
+): Promise<ReviewCalendarChangeResponse> {
+  const res = await request<ReviewCalendarChangeResponse>(`/api/calendar/changes/${encodeURIComponent(id)}`, {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+  if (res.status === "approved") clearCalendarCache();
+  return res;
+}
 
-/** 取得白名單列表 */
-export async function fetchAdminWhitelist(session: AdminSession): Promise<FetchAdminWhitelistResponse> {
-  return request<FetchAdminWhitelistResponse>("/api/admin/whitelist", {
-    headers: {
-      Authorization: `Bearer ${session.accessToken}`,
-      "X-Device-ID": session.deviceId,
-    },
+// --- 登入 (Auth) ---
+
+/** 以學校 Google 帳號的 ID token 登入 */
+export async function loginWithGoogle(idToken: string): Promise<LoginResponse> {
+  return request<LoginResponse>("/api/auth/google", {
+    method: "POST",
+    body: JSON.stringify({ id_token: idToken } as GoogleLoginRequest),
   });
 }
 
-/** 新增 / 移除 / 更新白名單成員 */
-export async function manageAdminWhitelist(
-  session: AdminSession,
-  data: ManageAdminWhitelistRequest
-): Promise<ManageAdminWhitelistResponse> {
-  return request<ManageAdminWhitelistResponse>("/api/admin/whitelist", {
+/** Google Play 審核員用審核碼登入唯讀體驗帳號 */
+export async function loginWithReviewCode(code: string): Promise<LoginResponse> {
+  return request<LoginResponse>("/api/auth/review", {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${session.accessToken}`,
-      "X-Device-ID": session.deviceId,
-    },
+    body: JSON.stringify({ code }),
+  });
+}
+
+/** 確認登入仍有效、取得最新角色並換發 token */
+export async function fetchMe(): Promise<LoginResponse> {
+  return request<LoginResponse>("/api/auth/me");
+}
+
+// --- 職員管理 ---
+
+/** 取得職員名單 */
+export async function fetchStaff(): Promise<FetchStaffResponse> {
+  return request<FetchStaffResponse>("/api/admin/whitelist");
+}
+
+/** 用學校信箱新增職員 / 變更角色 / 移除職員（會長專用） */
+export async function manageStaff(data: ManageStaffRequest): Promise<ManageStaffResponse> {
+  return request<ManageStaffResponse>("/api/admin/whitelist", {
+    method: "POST",
     body: JSON.stringify(data),
   });
 }
 
-/** 職位移交（Super Admin → 新 Super Admin） */
-export async function handoverSuperAdmin(
-  session: AdminSession,
-  newSuperAdminId: string
-): Promise<HandoverResponse> {
+/** 職位移交（會長 → 新會長） */
+export async function handoverSuperAdmin(newSuperAdminEmail: string): Promise<HandoverResponse> {
   return request<HandoverResponse>("/api/admin/handover", {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${session.accessToken}`,
-      "X-Device-ID": session.deviceId,
-    },
-    body: JSON.stringify({ new_super_admin_id: newSuperAdminId } as HandoverRequest),
+    body: JSON.stringify({ new_super_admin_email: newSuperAdminEmail } as HandoverRequest),
   });
 }
 
@@ -550,34 +392,4 @@ export async function fetchTransportData(forceRefresh = false): Promise<Transpor
   const data = await request<TransportDataResponse>(`/api/transport?_t=${Date.now()}`);
   setCachedData("cache_transport", data);
   return data;
-}
-
-/** 取得 WebAuthn 綁定狀態 */
-export async function getWebAuthnRegistrationStatus(
-  adminDeviceId: string
-): Promise<WebAuthnRegistrationStatusResponse> {
-  return request<WebAuthnRegistrationStatusResponse>(
-    `/api/auth/webauthn/register/status?admin_device_id=${encodeURIComponent(adminDeviceId)}`,
-    {
-      headers: getOptionalAdminHeaders(adminDeviceId),
-    }
-  );
-}
-
-/** 由會長發放一次性首綁票證 */
-export async function issueWebAuthnBindTicket(
-  session: AdminSession,
-  targetDeviceId: string
-): Promise<ManageAdminWhitelistResponse> {
-  return request<ManageAdminWhitelistResponse>("/api/admin/whitelist", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${session.accessToken}`,
-      "X-Device-ID": session.deviceId,
-    },
-    body: JSON.stringify({
-      action: "issue_bind_ticket",
-      target_device_id: targetDeviceId,
-    } as ManageAdminWhitelistRequest),
-  });
 }

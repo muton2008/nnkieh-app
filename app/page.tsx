@@ -10,11 +10,10 @@ import { TransportPage } from "@/components/transport-page";
 import { CalendarPage } from "@/components/calendar-page";
 import { NewsPage } from "@/components/news-page";
 import { SettingsPage } from "@/components/settings-page";
-import { AdminProvider } from "@/components/admin-context";
-import { ApproveDrawer } from "@/components/approve-drawer";
+import { AuthProvider, useAuth } from "@/components/auth-provider";
+import { LoginScreen } from "@/components/login-screen";
 import { UpdateDialog } from "@/components/update-dialog";
 import { isNative, isPluginAvailable } from "@/lib/platform";
-import { getOrRegisterDeviceId } from "@/lib/device-id";
 import { toast } from "@/hooks/use-toast";
 
 type NotificationPayload = Record<string, unknown>;
@@ -62,10 +61,6 @@ function parsePayloadFromLink(rawLink: unknown): NotificationPayload {
 
     return {
       type: url.searchParams.get("type") ?? undefined,
-      auth_request_id: url.searchParams.get("auth_request_id") ?? undefined,
-      request_id: url.searchParams.get("request_id") ?? undefined,
-      requestId: url.searchParams.get("requestId") ?? undefined,
-      authRequestId: url.searchParams.get("authRequestId") ?? undefined,
       announcement_id: url.searchParams.get("announcement_id") ?? url.searchParams.get("post_id") ?? undefined,
       calendar_date: url.searchParams.get("calendar_date") ?? url.searchParams.get("target_date") ?? url.searchParams.get("date") ?? undefined,
       tab: url.searchParams.get("tab") ?? tabFromPath ?? tabFromHash,
@@ -75,10 +70,10 @@ function parsePayloadFromLink(rawLink: unknown): NotificationPayload {
   }
 }
 
-function parseNotificationType(raw: unknown): "auth_request" | "announcement" | "calendar" | "" {
+function parseNotificationType(raw: unknown): "calendar_review" | "announcement" | "calendar" | "" {
   if (typeof raw !== "string") return "";
   const normalized = raw.trim().toLowerCase();
-  if (normalized === "auth_request" || normalized === "announcement" || normalized === "calendar") {
+  if (normalized === "calendar_review" || normalized === "announcement" || normalized === "calendar") {
     return normalized;
   }
   return "";
@@ -88,10 +83,6 @@ function clearNotificationQueryParams() {
   const url = new URL(window.location.href);
   const paramsToRemove = [
     "type",
-    "auth_request_id",
-    "request_id",
-    "requestId",
-    "authRequestId",
     "announcement_id",
     "post_id",
     "calendar_date",
@@ -144,11 +135,28 @@ function pickTabId(...values: unknown[]): TabId | null {
   return null;
 }
 
+/** 登入閘門：沒有登入就只看得到登入畫面，不會載入任何頁面或發出任何 API 請求 */
+function AuthGate() {
+  const { status, user } = useAuth();
+
+  if (status === "loading") {
+    return <div className="min-h-screen flex items-center justify-center text-sm text-muted-foreground">載入中...</div>;
+  }
+  if (status === "anonymous" || !user) return <LoginScreen />;
+  return <AppShell />;
+}
+
 export default function Page() {
+  return (
+    <AuthProvider>
+      <AuthGate />
+    </AuthProvider>
+  );
+}
+
+function AppShell() {
   const [activeTab, setActiveTab] = useState<TabId>("home");
-  const [deviceId, setDeviceId] = useState<string | null>(null);
-  const [authRequestId, setAuthRequestId] = useState<string | null>(null);
-  const [forceApproveOpen, setForceApproveOpen] = useState(false);
+  const [reviewSignal, setReviewSignal] = useState(0);
   const [calendarFocusDate, setCalendarFocusDate] = useState<string | null>(null);
   const [calendarFocusSignal, setCalendarFocusSignal] = useState(0);
   const [announcementFocusId, setAnnouncementFocusId] = useState<number | null>(null);
@@ -173,20 +181,6 @@ export default function Page() {
     const explicitType = parseNotificationType(
       pickFirstString(payload.type, fromUrl.type, fromLink.type)
     );
-    const authReqId = pickFirstString(
-      payload.auth_request_id,
-      payload.request_id,
-      payload.requestId,
-      payload.authRequestId,
-      fromUrl.auth_request_id,
-      fromUrl.request_id,
-      fromUrl.requestId,
-      fromUrl.authRequestId,
-      fromLink.auth_request_id,
-      fromLink.request_id,
-      fromLink.requestId,
-      fromLink.authRequestId
-    );
     const announcementId = pickAnnouncementId(
       payload.announcement_id,
       payload.post_id,
@@ -204,13 +198,13 @@ export default function Page() {
 
     let type = explicitType;
     if (!type) {
-      if (authReqId) type = "auth_request";
-      else if (announcementId) type = "announcement";
+      if (announcementId) type = "announcement";
       else if (calendarDate) type = "calendar";
     }
 
-    if (type === "auth_request" && authReqId) {
-      setAuthRequestId(authReqId);
+    // 有新的行事曆變更待審核：切到行事曆並打開審核抽屜
+    if (type === "calendar_review") {
+      setReviewSignal((n) => n + 1);
       setActiveTab("calendar");
       clearNotificationQueryParams();
       return;
@@ -239,37 +233,17 @@ export default function Page() {
       return;
     }
 
-    // 向下相容：只帶 auth_request_id 但沒 type
-    if (authReqId) {
-      setAuthRequestId(authReqId);
-      setActiveTab("calendar");
-      clearNotificationQueryParams();
-      return;
-    }
-
-    if (explicitType === "announcement" || explicitType === "calendar" || explicitType === "auth_request") {
+    if (explicitType === "announcement" || explicitType === "calendar") {
       notifyInvalidNotification();
     }
   }, [notifyInvalidNotification]);
 
-  // Device 註冊 / 初始化
-  useEffect(() => {
-    let cancelled = false;
-    getOrRegisterDeviceId().then((id) => {
-      if (!cancelled) setDeviceId(id);
-    }).catch((err) => {
-      console.error("裝置 ID 初始化失敗:", err);
-    });
-    return () => { cancelled = true; };
-  }, []);
   // 切換分頁時自動回到頂部
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [activeTab]);
 
   useEffect(() => {
-    if (!deviceId) return; // 等 deviceId 準備好再追蹤，數據會更精準
-
     // 原生 App 不送 Vercel Analytics（不適用）
     if (isNative()) return;
 
@@ -278,23 +252,18 @@ export default function Page() {
       track("Tab_Switch", {
         from: prevTabRef.current,
         to: activeTab,
-        deviceId: deviceId
       });
     }).catch(() => { /* ignore */ });
 
     // 更新 useRef
     prevTabRef.current = activeTab;
-  }, [activeTab, deviceId]);
+  }, [activeTab]);
 
-  // 監聽 URL 參數 auth_request_id（來自 FCM 通知點擊）
+  // 監聽 URL 參數（來自 FCM 通知點擊）
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     handleNotificationNavigation({
       type: params.get("type") ?? undefined,
-      auth_request_id: params.get("auth_request_id") ?? undefined,
-      request_id: params.get("request_id") ?? undefined,
-      requestId: params.get("requestId") ?? undefined,
-      authRequestId: params.get("authRequestId") ?? undefined,
       announcement_id: params.get("announcement_id") ?? params.get("post_id") ?? undefined,
       calendar_date: params.get("calendar_date") ?? params.get("target_date") ?? params.get("date") ?? undefined,
       tab: params.get("tab") ?? undefined,
@@ -367,38 +336,18 @@ export default function Page() {
     return () => cleanup?.();
   }, [activeTab]);
 
-  const handleOpenApproveDrawer = useCallback(() => {
-    setForceApproveOpen(true);
-  }, []);
-
-  const handleCloseApproveDrawer = useCallback(() => {
-    setAuthRequestId(null);
-    setForceApproveOpen(false);
-    // 清除 URL 參數
-    const url = new URL(window.location.href);
-    url.searchParams.delete("auth_request_id");
-    url.searchParams.delete("request_id");
-    url.searchParams.delete("requestId");
-    url.searchParams.delete("authRequestId");
-    window.history.replaceState({}, "", url.toString());
-  }, []);
-
   const renderPage = () => {
-    if (!deviceId) {
-      return <div className="flex items-center justify-center h-full">載入中...</div>;
-    }
     switch (activeTab) {
       case "home":
-        return <HomePage onNavigate={setActiveTab} deviceId={deviceId} />;
+        return <HomePage onNavigate={setActiveTab} />;
       case "timetable":
-        return <TimetablePage deviceId={deviceId} />;
+        return <TimetablePage />;
       case "transport":
         return <TransportPage />;
       case "calendar":
         return (
           <CalendarPage
-            deviceId={deviceId}
-            onOpenApproveDrawer={handleOpenApproveDrawer}
+            openReviewSignal={reviewSignal}
             focusDate={calendarFocusDate}
             focusDateSignal={calendarFocusSignal}
           />
@@ -412,29 +361,17 @@ export default function Page() {
           />
         );
       case "settings":
-        return <SettingsPage deviceId={deviceId} />;
+        return <SettingsPage />;
       default:
-        return <HomePage onNavigate={setActiveTab} deviceId={deviceId} />;
+        return <HomePage onNavigate={setActiveTab} />;
     }
   };
 
   return (
-    <AdminProvider>
-      <main className="min-h-screen flex flex-col relative">
-        <div className="flex-1">{renderPage()}</div>
-        <BottomNav activeTab={activeTab} onTabChange={setActiveTab} />
-        <UpdateDialog />
-
-        {/* B端：全域核准抽屜（由 URL 參數或 FCM 訊息觸發） */}
-        {deviceId && (
-          <ApproveDrawer
-            authRequestId={authRequestId}
-            deviceId={deviceId}
-            forceOpen={forceApproveOpen}
-            onClose={handleCloseApproveDrawer}
-          />
-        )}
-      </main>
-    </AdminProvider>
+    <main className="min-h-screen flex flex-col relative">
+      <div className="flex-1">{renderPage()}</div>
+      <BottomNav activeTab={activeTab} onTabChange={setActiveTab} />
+      <UpdateDialog />
+    </main>
   );
 }

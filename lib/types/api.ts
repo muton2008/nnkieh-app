@@ -1,18 +1,14 @@
 import { WeekSchedule } from './timetable';
 import { TrainInfo, BusInfo, STSPBusInfo, YouBikeStation, STSP_TARGET_STOPS } from './transport';
-import type {
-  AuthenticationResponseJSON,
-  PublicKeyCredentialCreationOptionsJSON,
-  PublicKeyCredentialRequestOptionsJSON,
-  RegistrationResponseJSON,
-} from '@simplewebauthn/server';
-import { 
-  SchoolCalendarEvent, 
-  PrivateCalendarEvent,
-  AdminRole, 
-  AuthRequestStatus, 
-  AdminSession,
-  PeerAuthRequest 
+import {
+  SchoolCalendarEvent,
+  AuthUser,
+  UserRole,
+  AdminRole,
+  StaffMember,
+  ChangeAction,
+  CalendarEventInput,
+  CalendarChangeRequest,
 } from './calendar';
 import { Announcement } from './announcement';
 import { UserProfile } from './user';
@@ -46,7 +42,6 @@ export interface JoinClassResponse {
 
 /** 生成/取得邀請碼 */
 export interface GenerateCodeRequest {
-  device_id: string;
   schedule?: WeekSchedule;
   class_name?: string;
 }
@@ -117,161 +112,78 @@ export interface FetchSchoolCalendarResponse {
   updated_at: string;
 }
 
-/** 儲存/更新全校行事曆 (管理員專用) */
-export interface SaveSchoolCalendarRequest {
-  event: SchoolCalendarEvent;
-  session_token: string; // AdminSession.access_token
+/** 登入 */
+export interface GoogleLoginRequest {
+  id_token: string;
 }
 
-export interface SaveSchoolCalendarResponse {
+export interface LoginResponse {
   success: boolean;
   message?: string;
-  data?: SchoolCalendarEvent;
+  token?: string;
+  user?: AuthUser;
 }
 
-/** 刪除全校行事曆事件 (管理員專用) */
-export interface DeleteSchoolCalendarRequest {
-  event_id: string;
-  session_token: string;
+/** 行事曆變更：送出 */
+export interface SubmitCalendarChangeRequest {
+  action: ChangeAction;
+  event_id?: string;
+  event?: CalendarEventInput;
 }
 
-/** 建立雙人授權請求 */
-export interface CreateAuthRequest {
-  device_id: string;
-  webauthn_assertion: AuthenticationResponseJSON;
-}
-
-export interface CreateAuthResponse {
+export interface SubmitCalendarChangeResponse {
   success: boolean;
-  requestId: string;
-  challengeCode: number;
-  pollToken: string;
+  status?: 'published' | 'pending';
+  change_id?: string;
   message?: string;
 }
 
-/** 檢查授權請求狀態 */
-export interface CheckAuthStatusRequest {
-  request_id: string;
-  device_id: string;
-  poll_token: string;
-}
-
-export interface CheckAuthStatusResponse {
+export interface FetchCalendarChangesResponse {
   success: boolean;
-  status: AuthRequestStatus;
-  session?: AdminSession;
+  changes: CalendarChangeRequest[];
   message?: string;
 }
 
-/** 審核授權請求 (授權端使用) */
-export interface ApproveAuthRequest {
-  requestId: string;
-  inputCode: string;
-  admin_device_id: string;
-  webauthn_assertion?: AuthenticationResponseJSON;
+/** 行事曆變更：審核 / 撤回 */
+export interface ReviewCalendarChangeRequest {
+  decision: 'approve' | 'reject' | 'withdraw';
+  reason?: string;
 }
 
-export interface ApproveAuthResponse {
+export interface ReviewCalendarChangeResponse {
+  success: boolean;
+  status?: 'approved' | 'rejected' | 'withdrawn' | 'stale';
+  message?: string;
+}
+
+/** 職員管理 (Super Admin 專用)：用學校信箱新增、改角色、移除 */
+export interface ManageStaffRequest {
+  action: 'set_role';
+  email: string;
+  name?: string;
+  /** member = 移除職員身分 */
+  role: Exclude<UserRole, 'super_admin'>;
+}
+
+export interface ManageStaffResponse {
   success: boolean;
   message?: string;
 }
 
-/** 取得待核准的授權請求列表 */
-export interface PendingRequestItem {
-  id: string;
-  requester_name: string;
-  created_at: string;
-  expires_at: string;
-}
-
-export interface FetchPendingRequestsResponse {
+export interface FetchStaffResponse {
   success: boolean;
-  requests: PendingRequestItem[];
-  message?: string;
-}
-
-export interface FetchPendingRequestsRequest {
-  admin_device_id: string;
-}
-
-/** WebAuthn 註冊／驗證 */
-export interface WebAuthnRegistrationOptionsResponse {
-  success: boolean;
-  message?: string;
-  options?: PublicKeyCredentialCreationOptionsJSON;
-  alreadyBound?: boolean;
-}
-
-export interface WebAuthnRegistrationVerifyRequest {
-  admin_device_id: string;
-  registration_response: RegistrationResponseJSON;
-  bootstrap_token?: string;
-}
-
-export interface WebAuthnRegistrationVerifyResponse {
-  success: boolean;
-  message?: string;
-  credentialId?: string;
-}
-
-/** WebAuthn 核准前驗證挑戰 */
-export interface WebAuthnAuthOptionsResponse {
-  success: boolean;
-  message?: string;
-  options?: PublicKeyCredentialRequestOptionsJSON;
-  requestId?: string;
-}
-
-export interface WebAuthnPendingOptionsResponse {
-  success: boolean;
-  message?: string;
-  options?: PublicKeyCredentialRequestOptionsJSON;
-}
-
-export interface WebAuthnRequestOptionsResponse {
-  success: boolean;
-  message?: string;
-  options?: PublicKeyCredentialRequestOptionsJSON;
-}
-
-export interface WebAuthnRegistrationStatusResponse {
-  success: boolean;
-  message?: string;
-  bound: boolean;
-  credentialCount?: number;
-}
-
-/** 管理員白名單操作 (Super Admin 專用) */
-export interface ManageAdminWhitelistRequest {
-  action: 'add' | 'remove' | 'update' | 'issue_bind_ticket';
-  target_device_id: string;
-  target_name?: string;
-  target_role?: AdminRole;
-}
-
-export interface ManageAdminWhitelistResponse {
-  success: boolean;
-  message?: string;
-  bootstrap_ticket?: string;
-  bootstrap_ticket_expires_in?: number;
-}
-
-/** 取得管理員白名單 */
-export interface FetchAdminWhitelistResponse {
-  success: boolean;
-  admins: import('./calendar').AdminUser[];
+  staff: StaffMember[];
   currentRole: AdminRole;
 }
 
 /** 職位移交 (Super Admin 專用) */
 export interface HandoverRequest {
-  new_super_admin_id: string;
+  new_super_admin_email: string;
 }
 
 export interface HandoverResponse {
   success: boolean;
   message?: string;
-  oldRole?: string;
   newSuperAdmin?: string;
 }
 
@@ -315,10 +227,6 @@ export interface TransportDataResponse {
 // 5. 使用者個人資料 (User Profile) - 同步至後端
 // ============================================================
 
-export interface GetUserProfileRequest {
-  device_id: string;
-}
-
 export interface GetUserProfileResponse {
   success: boolean;
   profile: UserProfile;
@@ -332,19 +240,5 @@ export interface SyncUserProfileRequest extends UserProfile {
 export interface SyncUserProfileResponse {
   success: boolean;
   updated_at?: string;
-  message?: string;
-}
-
-// ============================================================
-// 5-1. 裝置註冊 (Device Registration)
-// ============================================================
-
-export interface RegisterDeviceRequest {
-  device_id: string;
-}
-
-export interface RegisterDeviceResponse {
-  success: boolean;
-  conflict?: boolean;
   message?: string;
 }
