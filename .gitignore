@@ -13,6 +13,7 @@ out/
 .env
 
 # Capacitor native projects
-android/
-ios/
 *.keystore
+*.jks
+android/.idea/
+android/app/release/
