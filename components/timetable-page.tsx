@@ -28,6 +28,8 @@ import {
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/hooks/use-toast";
+import { formatInviteCode, isCompleteInviteCode } from "@/lib/invite-code";
 import { SkeletonBlock } from "./skeleton-block";
 
 import type { NoteCategory, NoteCategoryMeta, privateNote } from "@/lib/types/timetable";
@@ -135,6 +137,7 @@ export function TimetablePage() {
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
   const [joining, setJoining] = useState(false);
+  const [joinError, setJoinError] = useState("");
   const [showLeaveDialog, setShowLeaveDialog] = useState(false);
 
   // Detail bottom sheet
@@ -607,27 +610,36 @@ export function TimetablePage() {
   }, [inviteCode]);
 
   const handleJoin = useCallback(async () => {
-    if (!joinCode || joinCode.length < 7) return;
+    const code = joinCode;
+    if (!isCompleteInviteCode(code)) {
+      setJoinError("邀請碼格式不正確，應為 7 個英數字（例如 z2a-Pxq5）");
+      return;
+    }
+
     setJoining(true);
+    setJoinError("");
     try {
-      let code = joinCode
-      if ( joinCode.length === 6){
-        code = joinCode.slice(0,3) + "-" + joinCode.slice(3);
-      }
-      console.log("Attempting to join class with code:", code);
       const res = await joinClass({ invite_code: code });
-      if (res.success && res.class_name) {
-        setClassName(res.class_name);
-        // Refetch timetable after joining
-        const data = await fetchTimetable({ invite_code: code });
-        applyTimetableData(data, code);
-        localStorage.setItem("invite_code", code);
-        setInviteCode(code);
+      if (!res.success || !res.class_name) {
+        setJoinError(res.message || "加入失敗，請稍後再試");
+        return;
       }
-    } finally {
-      setJoining(false);
+
+      setClassName(res.class_name);
+      // 加入後重新讀取課表
+      const data = await fetchTimetable({ invite_code: code });
+      applyTimetableData(data, code);
+      localStorage.setItem("invite_code", code);
+      setInviteCode(code);
+
+      toast({ title: `已加入 ${res.class_name}` });
       setShowJoinDialog(false);
       setJoinCode("");
+    } catch (err) {
+      // 失敗時對話框保持開啟，讓使用者直接修正邀請碼
+      setJoinError(err instanceof Error && err.message ? err.message : "加入失敗，請檢查網路後再試");
+    } finally {
+      setJoining(false);
     }
   }, [joinCode, applyTimetableData]);
 
@@ -746,7 +758,10 @@ export function TimetablePage() {
             </button>
           ) : (
             <button
-              onClick={() => setShowJoinDialog(true)}
+              onClick={() => {
+                setJoinError("");
+                setShowJoinDialog(true);
+              }}
               className="flex items-center gap-1 px-2 py-1.5 border border-border rounded-sm text-xs text-foreground/70 hover:bg-secondary transition-colors"
               aria-label="加入班級"
             >
@@ -1117,16 +1132,26 @@ export function TimetablePage() {
             type="text"
             value={joinCode}
             onChange={(e) => {
-              const v = e.target.value.replace(/[^a-zA-Z0-9-]/g, "");
-              if (v.length <= 8) setJoinCode(v);
+              // 輸入 7 碼會自動變成 xxx-xxxx
+              setJoinCode(formatInviteCode(e.target.value));
+              setJoinError("");
             }}
             placeholder="例如：z2a-Pxq5"
             className="w-full border border-border rounded-sm px-3 py-2.5 text-center text-base font-mono text-foreground bg-background placeholder:text-muted-foreground/30 tracking-[0.3em] focus:outline-none focus:ring-1 focus:ring-ring"
             maxLength={8}
+            autoCapitalize="off"
+            autoCorrect="off"
+            autoComplete="off"
+            spellCheck={false}
             autoFocus
           />
+          {joinError && (
+            <p role="alert" className="text-xs text-red-500 text-center">
+              {joinError}
+            </p>
+          )}
           <DialogFooter>
-            <Button disabled={joinCode.length < 7 || joining} className="w-full rounded-sm" onClick={handleJoin}>
+            <Button disabled={!isCompleteInviteCode(joinCode) || joining} className="w-full rounded-sm" onClick={handleJoin}>
               {joining ? "加入中..." : "確認加入"}
             </Button>
           </DialogFooter>
