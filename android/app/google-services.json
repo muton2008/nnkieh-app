@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "493147023714",
+    "project_id": "eminent-clover-390908",
+    "storage_bucket": "eminent-clover-390908.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:493147023714:android:ecd8a2ec81fe58d923643b",
+        "android_client_info": {
+          "package_name": "com.nnkieh.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyACLYmhr7UjE1dRe-AVNJZEe37T1EsRJwo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">南科實中校園助手</string>
+    <string name="title_activity_main">南科實中校園助手</string>
+    <string name="package_name">com.nnkieh.app</string>
+    <string name="custom_url_scheme">com.nnkieh.app</string>
+    <string name="widget_description">在桌面顯示今日課表，包含節次、科目與教室</string>
+    <string name="exam_widget_description">在桌面顯示考試倒數天數</string>
+</resources>
