@@ -1,6 +1,6 @@
 # 即時更新（OTA）
 
-App 打開後會自動檢查 GitHub Release 上有沒有新的網頁版本，有就下載，並在「下次切到背景或重開 App」時套用，不用重新安裝 APK。
+App 啟動後會自動檢查 GitHub Release 上有沒有新的網頁版本，有就下載，並在「下次切到背景或重開 App」時套用，不用重新安裝 APK。
 
 只能更新**網頁部分**（打包進 APK 的 `out/` 資料夾）。要不要重新安裝 APK，看改動有沒有碰到原生外殼：
 
@@ -15,7 +15,7 @@ App 打開後會自動檢查 GitHub Release 上有沒有新的網頁版本，有
 ```
 npm run ota:release  →  release-ota/bundle-<版本>.zip + version.json（已簽章）
         ↓ 上傳到 GitHub Release（tag 固定為 ota）
-App 啟動 / 回到前景（至少間隔 3 小時）
+App 每次啟動一定檢查；從背景回到前景時至少間隔 3 小時才再檢查
         ↓ 讀 version.json → 驗證簽章 → 比對版本與 APK 相容性
         ↓ 下載 zip（外掛驗 SHA-256）→ next()：下次切到背景或重開時套用
         ↓ 新版本載入後呼叫 notifyAppReady()；15 秒內沒呼叫就自動退回上一個正常版本
