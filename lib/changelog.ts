@@ -56,6 +56,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     changes: [
       "測試自動更新功能",
     ]
+  },
+  {
+    version: "0.4.1-beta",
+    date: "2026-12-06",
+    changes: [
+      "加入班級成功改用頂端膠囊提示",
+      "測試自動更新",
+      "算了幾題時間複雜度"
+    ]
   }
 ];
 
