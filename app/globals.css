@@ -131,6 +131,10 @@
 .safe-area-bottom {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+/* 頂端膠囊提示：放在狀態列／瀏海下方 12px */
+.pill-toast-safe-top {
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+}
 .safe-area-all {
   padding-top: env(safe-area-inset-top, 0px);
   padding-right: env(safe-area-inset-right, 0px);
