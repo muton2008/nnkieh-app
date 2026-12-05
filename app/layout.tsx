@@ -7,6 +7,7 @@ import { ServiceWorkerRegister } from "@/components/sw-register";
 import { CapacitorInit } from "@/components/capacitor-init";
 import { AppIconSync } from "@/components/app-icon-sync";
 import { Toaster } from "@/components/ui/toaster";
+import { PillToaster } from "@/components/pill-toaster";
 
 const notoSans = Noto_Sans_TC({
   subsets: ["latin"],
@@ -56,6 +57,7 @@ export default function RootLayout({
           {children}
         </div>
         <Toaster />
+        <PillToaster />
       </body>
     </html>
   );

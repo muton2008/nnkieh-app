@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { toast } from "@/hooks/use-toast";
+import { showPillToast } from "@/lib/pill-toast";
 import { formatInviteCode, isCompleteInviteCode } from "@/lib/invite-code";
 import { SkeletonBlock } from "./skeleton-block";
 
@@ -632,7 +632,7 @@ export function TimetablePage() {
       localStorage.setItem("invite_code", code);
       setInviteCode(code);
 
-      toast({ title: `已加入 ${res.class_name}` });
+      showPillToast("已加入", res.class_name);
       setShowJoinDialog(false);
       setJoinCode("");
     } catch (err) {
