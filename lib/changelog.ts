@@ -49,6 +49,13 @@ export const CHANGELOG: ChangelogEntry[] = [
       "修改應用程式圖標",
       "順便去了一趟日本",
     ]
+  },
+  {
+    version: "0.4.0-beta",
+    date: "2026-12-05",
+    changes: [
+      "測試自動更新功能",
+    ]
   }
 ];
 

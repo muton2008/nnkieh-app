@@ -8,6 +8,6 @@
 export const OTA_PUBLIC_KEY: JsonWebKey | null = {
   "kty": "EC",
   "crv": "P-256",
-  "x": "WCwVA4qWDVYcVroV7M6glm8-saR2VxNltLNu19SNSko",
-  "y": "M0eoX45Eh9W6vhmuD0wgsUMT4WtJPx9aICWPwuO1RU4"
+  "x": "Nz5IxiU8FwVNqG2pY8CWvdhhnXQ8Azp7ZyEBcCkVdJk",
+  "y": "UaV50dDbjCGTL_OI_h8YZyrZGFrMQZoyDjkS_xjBRs4"
 };
