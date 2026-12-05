@@ -7,6 +7,7 @@
  * 3. 還原被移走的檔案
  *
  * 用法：node scripts/build-cap.js
+ *       node scripts/build-cap.js --ota   （做即時更新包時使用：不更動 Android 的 versionCode / versionName）
  */
 
 const { execSync } = require('child_process');
@@ -87,14 +88,19 @@ function restoreTsconfig() {
 }
 
 // ── Main ──
+const OTA_ONLY = process.argv.includes('--ota');
 let success = false;
 
 try {
   console.log('\n🔧 Capacitor 建置：準備靜態匯出...\n');
 
-  // Step 0: 同步 Android 版本號
-  console.log('🔢 Step 0: 同步 Android 版本號');
-  bumpAndroidVersion();
+  // Step 0: 同步 Android 版本號（即時更新包不動原生版本號，否則會和已安裝的 APK 對不上）
+  if (OTA_ONLY) {
+    console.log('🔢 Step 0: 即時更新模式，略過 Android 版本號同步');
+  } else {
+    console.log('🔢 Step 0: 同步 Android 版本號');
+    bumpAndroidVersion();
+  }
 
   // Step 1: 移走 server-only 檔案
   console.log('📦 Step 1: 暫時移除 server-only 檔案');

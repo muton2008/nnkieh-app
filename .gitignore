@@ -17,3 +17,7 @@ out/
 *.jks
 android/.idea/
 android/app/release/
+
+# 即時更新（OTA）：私鑰絕對不能提交；release-ota/ 是產出的更新包
+.ota-private-key.pem
+release-ota/

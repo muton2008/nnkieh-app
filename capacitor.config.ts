@@ -19,6 +19,10 @@ const config: CapacitorConfig = {
     CapacitorHttp: {
       enabled: true,  // 原生 HTTP：自動攔截 fetch，繞過 CORS
     },
+    CapacitorUpdater: {
+      autoUpdate: false,     // 手動模式：由 lib/app-updater.ts 控制檢查與下載
+      appReadyTimeout: 15000, // 新版本 15 秒內沒回報載入成功就自動退回
+    },
     PushNotifications: {
       presentationOptions: ['badge', 'sound', 'alert'],
     },
