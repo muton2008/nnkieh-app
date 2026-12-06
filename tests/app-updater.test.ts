@@ -69,7 +69,7 @@ describe("checkForUpdate", () => {
 
   it.each([["相同版本", "0.3.1-beta"], ["較舊版本", "0.3.0-beta"]])("%s 不下載", async (_n, version) => {
     const deps = makeDeps(makeManifest({ version, url: `${OTA_BASE_URL}/bundle-${version}.zip` }));
-    expect(await checkForUpdate(deps)).toEqual({ status: "up-to-date" });
+    expect(await checkForUpdate(deps)).toEqual({ status: "up-to-date", current: "0.3.1-beta", latest: version });
     expect(deps.download).not.toHaveBeenCalled();
   });
 

@@ -31,7 +31,7 @@ export const CHECK_INTERVAL_MS = 3 * 60 * 60 * 1000;
 
 export type UpdateCheckResult =
   | { status: "unsupported" }
-  | { status: "up-to-date" }
+  | { status: "up-to-date"; current: string; latest: string }
   | { status: "needs-new-apk"; required: string; installed: string }
   | { status: "rejected"; reason: string }
   | { status: "downloaded"; version: string }
@@ -70,15 +70,25 @@ const localStore: KeyValueStore = {
   },
 };
 
-async function loadUpdater() {
-  return (await import("@capgo/capacitor-updater")).CapacitorUpdater;
+type Updater = typeof import("@capgo/capacitor-updater").CapacitorUpdater;
+
+/**
+ * 重要：Capacitor 外掛是 Proxy，對「任何」屬性（包含 then）都會回傳一個函式。
+ * 如果把外掛物件從 async 函式 return 出去，或直接 await 它，JavaScript 會把它當成 Promise，
+ * 去呼叫它的 then() → 丟出 "CapacitorUpdater.then() is not implemented"，而且那個 Promise 永遠不會完成。
+ * 所以外掛只能「當成參數傳進回呼函式」，絕對不能被 return 或 await。
+ * （tests/app-updater-plugin.test.ts 用會卡死的假外掛守著這一點。）
+ */
+async function withUpdater<T>(use: (updater: Updater) => Promise<T>): Promise<T> {
+  const { CapacitorUpdater } = await import("@capgo/capacitor-updater");
+  return use(CapacitorUpdater);
 }
 
 function defaultDeps(): UpdaterDeps {
   return {
     isNative: () => Capacitor.isNativePlatform(),
     currentVersion: APP_VERSION,
-    getNativeVersion: async () => (await (await loadUpdater()).current()).native,
+    getNativeVersion: () => withUpdater(async (updater) => (await updater.current()).native),
     fetchManifest: async (url) => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 10_000);
@@ -92,13 +102,15 @@ function defaultDeps(): UpdaterDeps {
       }
     },
     verify: (manifest) => verifyManifestSignature(manifest, OTA_PUBLIC_KEY),
-    download: async (options) => {
-      const bundle = await (await loadUpdater()).download(options);
-      return { id: bundle.id };
-    },
-    scheduleNext: async (id) => {
-      await (await loadUpdater()).next({ id });
-    },
+    download: (options) =>
+      withUpdater(async (updater) => {
+        const bundle = await updater.download(options);
+        return { id: bundle.id };
+      }),
+    scheduleNext: (id) =>
+      withUpdater(async (updater) => {
+        await updater.next({ id });
+      }),
     store: localStore,
   };
 }
@@ -125,7 +137,9 @@ export async function checkForUpdate(deps: UpdaterDeps = defaultDeps()): Promise
 
     if (!(await deps.verify(manifest))) return { status: "rejected", reason: "簽章驗證失敗" };
 
-    if (compareVersions(manifest.version, deps.currentVersion) <= 0) return { status: "up-to-date" };
+    if (compareVersions(manifest.version, deps.currentVersion) <= 0) {
+      return { status: "up-to-date", current: deps.currentVersion, latest: manifest.version };
+    }
 
     const installed = await deps.getNativeVersion();
     if (compareVersions(installed, manifest.minNativeVersion) < 0) {
@@ -151,8 +165,65 @@ export async function checkForUpdate(deps: UpdaterDeps = defaultDeps()): Promise
 export async function markAppReady(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
-    await (await loadUpdater()).notifyAppReady();
+    await withUpdater(async (updater) => {
+      await updater.notifyAppReady();
+    });
+    console.log("[OTA] 已回報目前版本載入成功");
   } catch (error) {
-    console.warn("[OTA] notifyAppReady 失敗:", error);
+    console.warn("[OTA] notifyAppReady 失敗: " + (error instanceof Error ? error.message : String(error)));
   }
+}
+
+// ── 檢查結果的紀錄與顯示（設定頁的「即時更新」狀態用）──
+
+const LAST_RESULT_KEY = "ota_last_result";
+
+export interface StoredUpdateResult {
+  at: number;
+  result: UpdateCheckResult;
+}
+
+/** 以 JSON 字串輸出（Android 的 logcat 看不到物件內容，直接印物件只會顯示 [object Object]） */
+export function logUpdateResult(result: UpdateCheckResult): void {
+  console.log("[OTA] " + JSON.stringify(result));
+}
+
+export function recordUpdateResult(result: UpdateCheckResult, store: KeyValueStore = localStore, now: number = Date.now()): void {
+  store.set(LAST_RESULT_KEY, JSON.stringify({ at: now, result } satisfies StoredUpdateResult));
+}
+
+export function readLastUpdateResult(store: KeyValueStore = localStore): StoredUpdateResult | null {
+  try {
+    const parsed = JSON.parse(store.get(LAST_RESULT_KEY) ?? "null");
+    return parsed && Number.isFinite(parsed.at) && typeof parsed.result?.status === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function describeUpdateResult(result: UpdateCheckResult): string {
+  switch (result.status) {
+    case "unsupported":
+      return "網頁版不使用即時更新";
+    case "up-to-date":
+      return `已是最新（目前 ${result.current}，雲端最新 ${result.latest}）`;
+    case "needs-new-apk":
+      return `需要重新安裝 APK（更新要求 ${result.required}，你的是 ${result.installed}）`;
+    case "rejected":
+      return `更新被拒絕：${result.reason}`;
+    case "downloaded":
+      return `已下載 ${result.version}，關閉並重開 App 後套用`;
+    case "error":
+      return `檢查失敗：${result.message}`;
+  }
+}
+
+export function formatRelativeTime(nowMs: number, thenMs: number): string {
+  const seconds = Math.max(0, Math.floor((nowMs - thenMs) / 1000));
+  if (seconds < 60) return "剛剛";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分鐘前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} 小時前`;
+  return `${Math.floor(hours / 24)} 天前`;
 }

@@ -22,6 +22,7 @@ const config: CapacitorConfig = {
     CapacitorUpdater: {
       autoUpdate: false,     // 手動模式：由 lib/app-updater.ts 控制檢查與下載
       appReadyTimeout: 15000, // 新版本 15 秒內沒回報載入成功就自動退回
+      statsUrl: "",            // 關閉外掛預設會送到 Capgo 伺服器的使用統計（當機、JS 錯誤、啟動時間等）
     },
     PushNotifications: {
       presentationOptions: ['badge', 'sound', 'alert'],

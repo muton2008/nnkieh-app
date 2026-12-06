@@ -40,6 +40,7 @@ import {
 } from "@/lib/api-client";
 import { APP_VERSION } from "@/lib/version";
 import { CHANGELOG } from "@/lib/changelog";
+import { UpdateStatus } from "@/components/update-status";
 import { PrivacyPage } from "@/components/privacy-page";
 import { LicensesPage } from "@/components/licenses-page";
 
@@ -711,6 +712,7 @@ export function SettingsPage() {
               <LogOut size={12} />
               <span>登出</span>
             </button>
+            <UpdateStatus />
             <div className="flex justify-between">
               <span>最後同步</span>
               <span className="text-muted-foreground/80">

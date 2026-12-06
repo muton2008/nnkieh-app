@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { Capacitor } from "@capacitor/core";
 import { App } from "@capacitor/app";
-import { checkForUpdate, markAppReady, CHECK_INTERVAL_MS } from "@/lib/app-updater";
+import { checkForUpdate, markAppReady, logUpdateResult, recordUpdateResult, CHECK_INTERVAL_MS } from "@/lib/app-updater";
 import { shouldCheck } from "@/lib/update-manifest";
 
 const LAST_CHECK_KEY = "ota_last_check";
@@ -36,9 +36,8 @@ export function UpdateManager() {
         /* 略過 */
       }
       void checkForUpdate().then((result) => {
-        if (result.status !== "up-to-date" && result.status !== "unsupported") {
-          console.log("[OTA]", result);
-        }
+        logUpdateResult(result);
+        recordUpdateResult(result);
       });
     };
 
