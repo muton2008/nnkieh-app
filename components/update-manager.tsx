@@ -3,7 +3,9 @@
 import { useEffect } from "react";
 import { Capacitor } from "@capacitor/core";
 import { App } from "@capacitor/app";
-import { checkForUpdate, markAppReady, logUpdateResult, recordUpdateResult, CHECK_INTERVAL_MS } from "@/lib/app-updater";
+import { markAppReady, CHECK_INTERVAL_MS } from "@/lib/app-updater";
+import { runUpdateCheck } from "@/lib/update-prompt";
+import { UpdatePromptDialog } from "@/components/update-prompt-dialog";
 import { shouldCheck } from "@/lib/update-manifest";
 
 const LAST_CHECK_KEY = "ota_last_check";
@@ -35,10 +37,8 @@ export function UpdateManager() {
       } catch {
         /* 略過 */
       }
-      void checkForUpdate().then((result) => {
-        logUpdateResult(result);
-        recordUpdateResult(result);
-      });
+      // 發現新版本時會跳出詢問視窗（按過「稍後」的版本 12 小時內不再自動跳出）
+      void runUpdateCheck({ manual: false });
     };
 
     const timer = setTimeout(() => run(true), 4000);
@@ -52,5 +52,5 @@ export function UpdateManager() {
     };
   }, []);
 
-  return null;
+  return <UpdatePromptDialog />;
 }

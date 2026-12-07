@@ -47,6 +47,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SkeletonBlock } from "./skeleton-block";
 import { useAuth } from "./auth-provider";
+import { useDialogs } from "./dialog-provider";
 import { ChangesDrawer } from "./review-drawer";
 import { AdminWhitelistDrawer } from "./admin-whitelist-drawer";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -426,6 +427,7 @@ export function CalendarPage({
   focusDateSignal = 0,
 }: CalendarPageProps) {
   const { user, isStaff, isApprover } = useAuth();
+  const { askConfirm } = useDialogs();
   // 只有職員能編輯公開行事曆（每次都要另一位副會長/部長以上核准）
   const canWriteSchool = isStaff && !user?.is_demo;
   const isMobile = useIsMobile();
@@ -724,7 +726,13 @@ export function CalendarPage({
     const message = evt.isPrivate
       ? `確定要刪除「${evt.title}」嗎？`
       : `確定要申請刪除「${evt.title}」嗎？需經另一位副會長/部長以上核准後才會生效。`;
-    if (!confirm(message)) return;
+    const ok = await askConfirm({
+      title: evt.isPrivate ? "刪除事件" : "申請刪除事件",
+      description: message,
+      confirmText: evt.isPrivate ? "刪除" : "送出申請",
+      destructive: evt.isPrivate,
+    });
+    if (!ok) return;
 
     if (evt.isPrivate) {
       const updated = privateEvents.filter((e) => e.id !== evt.sourceId);

@@ -62,6 +62,7 @@ export const CHANGELOG: ChangelogEntry[] = [
     date: "2026-12-06",
     changes: [
       "加入班級成功改用頂端膠囊提示",
+      "調整頁面排版",
       "測試自動更新",
       "算了幾題時間複雜度"
     ]

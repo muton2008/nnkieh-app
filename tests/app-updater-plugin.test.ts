@@ -39,6 +39,14 @@ g.__otaPlugin = new Proxy(
         };
       }
       if (prop === "next") return async (options: { id: string }) => (calls.push(`next:${options.id}`), {});
+      if (prop === "set") return async (options: { id: string }) => (calls.push(`set:${options.id}`), {});
+      if (prop === "addListener") {
+        return async (_name: string, listener: (event: unknown) => void) => {
+          calls.push("addListener");
+          listener({ type: "download", data: { percent: 55 } });
+          return { remove: async () => void calls.push("removeListener") };
+        };
+      }
       return undefined;
     },
   }
@@ -87,15 +95,41 @@ describe("使用真實外掛的行為（Proxy，對 then 會卡死）", () => {
     expect(calls).not.toContain("then");
   });
 
-  it("checkForUpdate 預設路徑：下載並排程套用，而且不會呼叫 then", async () => {
+  it("checkForUpdate 預設路徑：只回報有新版本，不下載，而且不會呼叫 then", async () => {
     await stubManifest();
     const { checkForUpdate } = await import("@/lib/app-updater");
 
     const result = await withTimeout(checkForUpdate());
 
-    expect(result).toEqual({ status: "downloaded", version: "0.4.1-beta" });
-    expect(calls).toEqual(["download:0.4.1-beta:" + "e".repeat(64), "next:bundle-1"]);
+    expect(result).toMatchObject({ status: "available", current: "0.4.0-beta", version: "0.4.1-beta" });
+    expect(calls).toEqual([]);
+  });
+
+  it("installUpdate 預設路徑（立即套用）：監聽進度、下載、set，而且不會呼叫 then", async () => {
+    await stubManifest();
+    const { checkForUpdate, installUpdate } = await import("@/lib/app-updater");
+    const checked = await withTimeout(checkForUpdate());
+    if (checked.status !== "available" || !checked.manifest) throw new Error("應該要有新版本");
+
+    const percents: number[] = [];
+    const result = await withTimeout(
+      installUpdate(checked.manifest, "now", { onProgress: (p) => percents.push(p) })
+    );
+
+    expect(result).toEqual({ status: "installed", version: "0.4.1-beta", mode: "now" });
+    expect(percents).toEqual([55]);
+    expect(calls).toEqual(["addListener", "download:0.4.1-beta:" + "e".repeat(64), "removeListener", "set:bundle-1"]);
     expect(calls).not.toContain("then");
+  });
+
+  it("installUpdate 預設路徑（下次套用）：使用 next", async () => {
+    await stubManifest();
+    const { checkForUpdate, installUpdate } = await import("@/lib/app-updater");
+    const checked = await withTimeout(checkForUpdate());
+    if (checked.status !== "available" || !checked.manifest) throw new Error("應該要有新版本");
+
+    await withTimeout(installUpdate(checked.manifest, "next"));
+    expect(calls).toEqual(["download:0.4.1-beta:" + "e".repeat(64), "next:bundle-1"]);
   });
 
   it("APK 太舊：透過外掛讀到原生版本後拒絕更新，也不會卡住", async () => {

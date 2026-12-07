@@ -13,6 +13,7 @@ import { SettingsPage } from "@/components/settings-page";
 import { AuthProvider, useAuth } from "@/components/auth-provider";
 import { LoginScreen } from "@/components/login-screen";
 import { UpdateManager } from "@/components/update-manager";
+import { DialogProvider } from "@/components/dialog-provider";
 import { UpdateDialog } from "@/components/update-dialog";
 import { isNative, isPluginAvailable } from "@/lib/platform";
 import { toast } from "@/hooks/use-toast";
@@ -149,10 +150,12 @@ function AuthGate() {
 
 export default function Page() {
   return (
-    <AuthProvider>
-      <UpdateManager />
-      <AuthGate />
-    </AuthProvider>
+    <DialogProvider>
+      <AuthProvider>
+        <UpdateManager />
+        <AuthGate />
+      </AuthProvider>
+    </DialogProvider>
   );
 }
 

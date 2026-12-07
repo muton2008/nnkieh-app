@@ -32,15 +32,21 @@ export const CHECK_INTERVAL_MS = 3 * 60 * 60 * 1000;
 export type UpdateCheckResult =
   | { status: "unsupported" }
   | { status: "up-to-date"; current: string; latest: string }
+  /** 發現可用的新版本（還沒下載）。manifest 只在記憶體內傳遞，不會存進紀錄 */
+  | { status: "available"; current: string; version: string; manifest?: OtaManifest }
   | { status: "needs-new-apk"; required: string; installed: string }
   | { status: "rejected"; reason: string }
   | { status: "downloaded"; version: string }
   | { status: "error"; message: string };
 
-interface KeyValueStore {
+export interface KeyValueStore {
   get(key: string): string | null;
   set(key: string, value: string): void;
 }
+
+/** 套用方式：now = 立刻重新啟動並套用；next = 下次切到背景或重開 App 時套用 */
+export type InstallMode = "now" | "next";
+export type InstallStage = "downloading" | "applying";
 
 export interface UpdaterDeps {
   isNative(): boolean;
@@ -49,11 +55,14 @@ export interface UpdaterDeps {
   fetchManifest(url: string): Promise<unknown>;
   verify(manifest: OtaManifest): Promise<boolean>;
   download(options: { url: string; version: string; checksum: string }): Promise<{ id: string }>;
-  scheduleNext(id: string): Promise<void>;
+  /** 套用已下載的版本：now → set()（立刻重新載入）；next → next()（下次背景或重開時） */
+  activate(id: string, mode: InstallMode): Promise<void>;
+  /** 監聽下載進度（百分比），回傳取消監聽的函式 */
+  watchProgress(onProgress: (percent: number) => void): Promise<() => void>;
   store: KeyValueStore;
 }
 
-const localStore: KeyValueStore = {
+export const localKeyValueStore: KeyValueStore = {
   get: (key) => {
     try {
       return localStorage.getItem(key);
@@ -107,11 +116,22 @@ function defaultDeps(): UpdaterDeps {
         const bundle = await updater.download(options);
         return { id: bundle.id };
       }),
-    scheduleNext: (id) =>
+    activate: (id, mode) =>
       withUpdater(async (updater) => {
-        await updater.next({ id });
+        if (mode === "now") await updater.set({ id });
+        else await updater.next({ id });
       }),
-    store: localStore,
+    watchProgress: (onProgress) =>
+      withUpdater(async (updater) => {
+        const handle = await updater.addListener("updaterEvent", (event) => {
+          if (event.type === "download") onProgress(event.data.percent);
+        });
+        // 回傳「函式」而不是外掛或 handle 物件本身（見 withUpdater 的說明）
+        return () => {
+          void handle.remove();
+        };
+      }),
+    store: localKeyValueStore,
   };
 }
 
@@ -126,7 +146,10 @@ function readAttempts(store: KeyValueStore): { version: string; count: number } 
   }
 }
 
-/** 檢查並下載更新（會在「下次切到背景或重開 App」時自動套用） */
+/**
+ * 檢查有沒有新版本：只檢查與驗證，不下載。
+ * 發現新版本時回傳 available，由畫面詢問使用者後，再呼叫 installUpdate()。
+ */
 export async function checkForUpdate(deps: UpdaterDeps = defaultDeps()): Promise<UpdateCheckResult> {
   if (!deps.isNative()) return { status: "unsupported" };
 
@@ -146,18 +169,90 @@ export async function checkForUpdate(deps: UpdaterDeps = defaultDeps()): Promise
       return { status: "needs-new-apk", required: manifest.minNativeVersion, installed };
     }
 
-    const previous = readAttempts(deps.store);
-    const count = previous?.version === manifest.version ? previous.count : 0;
+    if (attemptsFor(deps.store, manifest.version) >= MAX_ATTEMPTS_PER_VERSION) {
+      return { status: "rejected", reason: "這個版本已多次嘗試安裝未成功，已停止重試" };
+    }
+
+    return { status: "available", current: deps.currentVersion, version: manifest.version, manifest };
+  } catch (error) {
+    return { status: "error", message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function attemptsFor(store: KeyValueStore, version: string): number {
+  const previous = readAttempts(store);
+  return previous?.version === version ? previous.count : 0;
+}
+
+export interface InstallOptions {
+  onProgress?: (percent: number) => void;
+  onStage?: (stage: InstallStage) => void;
+}
+
+export type InstallResult =
+  | { status: "installed"; version: string; mode: InstallMode }
+  | { status: "rejected"; reason: string }
+  | { status: "error"; message: string };
+
+/**
+ * 下載並套用更新（使用者同意之後才會呼叫）。
+ * 不信任呼叫端傳進來的清單：進來之後會再驗證一次格式與簽章，才會下載。
+ */
+export async function installUpdate(
+  manifest: OtaManifest,
+  mode: InstallMode,
+  options: InstallOptions = {},
+  deps: UpdaterDeps = defaultDeps()
+): Promise<InstallResult> {
+  if (!deps.isNative()) return { status: "rejected", reason: "網頁版不使用即時更新" };
+
+  let stopWatching: (() => void) | null = null;
+  try {
+    const parsed = parseManifest(manifest, ALLOWED_URL_PREFIX);
+    if (!parsed.ok) return { status: "rejected", reason: parsed.reason };
+    if (!(await deps.verify(parsed.manifest))) return { status: "rejected", reason: "簽章驗證失敗" };
+
+    const count = attemptsFor(deps.store, parsed.manifest.version);
     if (count >= MAX_ATTEMPTS_PER_VERSION) {
       return { status: "rejected", reason: "這個版本已多次嘗試安裝未成功，已停止重試" };
     }
-    deps.store.set(ATTEMPT_KEY, JSON.stringify({ version: manifest.version, count: count + 1 }));
+    deps.store.set(ATTEMPT_KEY, JSON.stringify({ version: parsed.manifest.version, count: count + 1 }));
 
-    const bundle = await deps.download({ url: manifest.url, version: manifest.version, checksum: manifest.checksum });
-    await deps.scheduleNext(bundle.id);
-    return { status: "downloaded", version: manifest.version };
+    options.onStage?.("downloading");
+    if (options.onProgress) stopWatching = await deps.watchProgress(options.onProgress);
+    const bundle = await deps.download({
+      url: parsed.manifest.url,
+      version: parsed.manifest.version,
+      checksum: parsed.manifest.checksum,
+    });
+    stopWatching?.();
+    stopWatching = null;
+
+    options.onStage?.("applying");
+    await deps.activate(bundle.id, mode);
+    return { status: "installed", version: parsed.manifest.version, mode };
   } catch (error) {
     return { status: "error", message: error instanceof Error ? error.message : String(error) };
+  } finally {
+    stopWatching?.();
+  }
+}
+
+// ── 「稍後再說」：同一個版本 12 小時內不再自動跳出詢問（手動檢查不受影響）──
+
+const DISMISS_KEY = "ota_dismissed";
+export const DISMISS_MS = 12 * 60 * 60 * 1000;
+
+export function dismissVersion(version: string, store: KeyValueStore = localKeyValueStore, now: number = Date.now()): void {
+  store.set(DISMISS_KEY, JSON.stringify({ version, at: now }));
+}
+
+export function isDismissed(version: string, store: KeyValueStore = localKeyValueStore, now: number = Date.now()): boolean {
+  try {
+    const parsed = JSON.parse(store.get(DISMISS_KEY) ?? "null");
+    return !!parsed && parsed.version === version && Number.isFinite(parsed.at) && now >= parsed.at && now - parsed.at < DISMISS_MS;
+  } catch {
+    return false;
   }
 }
 
@@ -185,14 +280,20 @@ export interface StoredUpdateResult {
 
 /** 以 JSON 字串輸出（Android 的 logcat 看不到物件內容，直接印物件只會顯示 [object Object]） */
 export function logUpdateResult(result: UpdateCheckResult): void {
-  console.log("[OTA] " + JSON.stringify(result));
+  console.log("[OTA] " + JSON.stringify(withoutManifest(result)));
 }
 
-export function recordUpdateResult(result: UpdateCheckResult, store: KeyValueStore = localStore, now: number = Date.now()): void {
-  store.set(LAST_RESULT_KEY, JSON.stringify({ at: now, result } satisfies StoredUpdateResult));
+/** 紀錄與日誌不需要整份清單（含簽章），只留版本等摘要 */
+function withoutManifest(result: UpdateCheckResult): UpdateCheckResult {
+  if (result.status !== "available") return result;
+  return { status: "available", current: result.current, version: result.version };
 }
 
-export function readLastUpdateResult(store: KeyValueStore = localStore): StoredUpdateResult | null {
+export function recordUpdateResult(result: UpdateCheckResult, store: KeyValueStore = localKeyValueStore, now: number = Date.now()): void {
+  store.set(LAST_RESULT_KEY, JSON.stringify({ at: now, result: withoutManifest(result) } satisfies StoredUpdateResult));
+}
+
+export function readLastUpdateResult(store: KeyValueStore = localKeyValueStore): StoredUpdateResult | null {
   try {
     const parsed = JSON.parse(store.get(LAST_RESULT_KEY) ?? "null");
     return parsed && Number.isFinite(parsed.at) && typeof parsed.result?.status === "string" ? parsed : null;
@@ -207,6 +308,8 @@ export function describeUpdateResult(result: UpdateCheckResult): string {
       return "網頁版不使用即時更新";
     case "up-to-date":
       return `已是最新（目前 ${result.current}，雲端最新 ${result.latest}）`;
+    case "available":
+      return `發現新版本 ${result.version}（目前 ${result.current}）`;
     case "needs-new-apk":
       return `需要重新安裝 APK（更新要求 ${result.required}，你的是 ${result.installed}）`;
     case "rejected":
@@ -215,6 +318,32 @@ export function describeUpdateResult(result: UpdateCheckResult): string {
       return `已下載 ${result.version}，關閉並重開 App 後套用`;
     case "error":
       return `檢查失敗：${result.message}`;
+  }
+}
+
+export type SummaryTone = "ok" | "info" | "warn" | "error";
+
+/** 設定頁用：一行標題 + 一行說明，比 describeUpdateResult 更適合排版 */
+export function summarizeUpdateResult(result: UpdateCheckResult): { headline: string; detail?: string; tone: SummaryTone } {
+  switch (result.status) {
+    case "unsupported":
+      return { headline: "網頁版不使用即時更新", tone: "info" };
+    case "up-to-date":
+      return { headline: "已是最新版本", detail: `目前 ${result.current}，雲端最新 ${result.latest}`, tone: "ok" };
+    case "available":
+      return { headline: `發現新版本 ${result.version}`, detail: "按「檢查更新」可以重新開啟更新視窗", tone: "info" };
+    case "downloaded":
+      return { headline: `已下載 ${result.version}`, detail: "關閉並重開 App 後套用", tone: "info" };
+    case "needs-new-apk":
+      return {
+        headline: "需要重新安裝 App",
+        detail: `這個更新要求 App 版本 ${result.required} 以上，你的是 ${result.installed}`,
+        tone: "warn",
+      };
+    case "rejected":
+      return { headline: "更新被拒絕", detail: result.reason, tone: "error" };
+    case "error":
+      return { headline: "檢查失敗", detail: result.message, tone: "error" };
   }
 }
 

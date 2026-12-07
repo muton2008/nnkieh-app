@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Check, RefreshCw, Bell, BellOff, LogOut } from "lucide-react";
+import { Check, RefreshCw, Bell, BellOff } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
 import { getFCMToken } from "@/lib/firebase";
@@ -38,9 +38,10 @@ import {
   syncUserProfile,
   fetchUserProfile,
 } from "@/lib/api-client";
-import { APP_VERSION } from "@/lib/version";
 import { CHANGELOG } from "@/lib/changelog";
-import { UpdateStatus } from "@/components/update-status";
+import { VersionSection } from "@/components/update-status";
+import { AccountSection } from "@/components/account-section";
+import { useDialogs } from "@/components/dialog-provider";
 import { PrivacyPage } from "@/components/privacy-page";
 import { LicensesPage } from "@/components/licenses-page";
 
@@ -69,7 +70,8 @@ function normalizeProfile(input: Partial<UserProfile>, userId: string): UserProf
 type IconVariant = "A" | "B" | "C";
 
 export function SettingsPage() {
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
+  const { askConfirm, showNotice } = useDialogs();
   const userId = user?.id ?? "";
   const [topicSyncInfo, setTopicSyncInfo] = useState<
     null | { success: boolean; failed: string[]; at: string }
@@ -173,7 +175,7 @@ export function SettingsPage() {
         if (!isNativeApp) {
           // 1. 檢查瀏覽器是否支援通知
           if (typeof Notification === "undefined") {
-            alert("此瀏覽器不支援推播通知，通知設定將僅儲存在本機");
+            void showNotice({ title: "不支援推播通知", description: "此瀏覽器不支援推播通知，通知設定將僅儲存在本機。" });
             // 仍然同步其他設定（不帶 fcm_token）
             await syncUserProfile(profile);
             saveLocalUserProfile(profile);
@@ -186,7 +188,7 @@ export function SettingsPage() {
           const permission = await Notification.requestPermission();
 
           if (permission === "denied") {
-            alert("通知權限已被封鎖。\n\n請到瀏覽器設定 → 網站權限 → 通知，將本站改為「允許」後再試。");
+            void showNotice({ title: "通知權限已被封鎖", description: "請到瀏覽器設定 → 網站權限 → 通知，將本站改為「允許」後再試。" });
             setSyncStatus("error");
             setTimeout(() => setSyncStatus("idle"), 2000);
             return;
@@ -194,7 +196,7 @@ export function SettingsPage() {
 
           if (permission === "default") {
             // 使用者關閉了權限對話框（未選擇）
-            alert("需要允許通知權限才能接收推播，請再試一次並點選「允許」");
+            void showNotice({ title: "需要通知權限", description: "需要允許通知權限才能接收推播，請再試一次並點選「允許」。" });
             setSyncStatus("error");
             setTimeout(() => setSyncStatus("idle"), 2000);
             return;
@@ -207,7 +209,7 @@ export function SettingsPage() {
           fcmToken = await getFCMToken();
           if (!fcmToken && !isNativeApp) {
             // Web 上取不到 Token → 阻止同步
-            alert("無法取得推播 Token，請確認網路連線或重新整理頁面後再試");
+            void showNotice({ title: "無法啟用通知", description: "無法取得推播 Token，請確認網路連線或重新整理頁面後再試。" });
             setSyncStatus("error");
             setTimeout(() => setSyncStatus("idle"), 2000);
             return;
@@ -215,7 +217,7 @@ export function SettingsPage() {
         } else if (isNativeApp) {
           fcmToken = await getFCMToken();
           if (!fcmToken) {
-            alert("無法啟用原生推播，請確認網路與 Firebase 設定後再試");
+            void showNotice({ title: "無法啟用通知", description: "無法啟用原生推播，請確認網路與 Firebase 設定後再試。" });
             setSyncStatus("error");
             setTimeout(() => setSyncStatus("idle"), 2000);
             return;
@@ -233,7 +235,7 @@ export function SettingsPage() {
             failed: topicResult.failed,
           });
           if (!topicResult.success) {
-            alert("訂閱主題失敗，已改用 token 推播");
+            void showNotice({ title: "已改用備援方式", description: "訂閱主題失敗，已改用 token 推播。" });
           }
         }
 
@@ -268,7 +270,7 @@ export function SettingsPage() {
             failed: topicResult.failed,
           });
           if (!topicResult.success) {
-            alert("訂閱主題失敗，請稍後再試");
+            void showNotice({ title: "訂閱失敗", description: "訂閱主題失敗，請稍後再試。" });
             setSyncStatus("error");
             setTimeout(() => setSyncStatus("idle"), 2000);
             return;
@@ -278,7 +280,7 @@ export function SettingsPage() {
       }
     } catch (error) {
       console.error("[SettingsPage] 同步失敗:", error);
-      alert("同步失敗，請檢查網路連線後再試");
+      void showNotice({ title: "同步失敗", description: "請檢查網路連線後再試。" });
       setSyncStatus("error");
     }
 
@@ -626,6 +628,9 @@ export function SettingsPage() {
           )}
         </Button>
 
+        {/* 帳號 */}
+        <AccountSection />
+
         {/* 資料管理 */}
         <section className="bg-card border border-border rounded-sm p-4">
           <h2 className="text-xs font-medium text-foreground mb-3">資料管理</h2>
@@ -633,8 +638,14 @@ export function SettingsPage() {
             variant="outline"
             size="sm"
             className="w-full rounded-sm text-xs bg-transparent"
-            onClick={() => {
-              if (confirm("確定要清除所有本機資料嗎？此操作無法復原。")) {
+            onClick={async () => {
+              const ok = await askConfirm({
+                title: "清除所有本機資料",
+                description: "這會清除這支手機上的設定、快取與私人備註，並且登出。此操作無法復原。",
+                confirmText: "清除",
+                destructive: true,
+              });
+              if (ok) {
                 localStorage.clear();
                 window.location.reload();
               }
@@ -643,6 +654,9 @@ export function SettingsPage() {
             清除所有本機資料
           </Button>
         </section>
+
+        {/* 版本與更新 */}
+        <VersionSection />
 
         {/* 更新內容 */}
         <section className="bg-card border border-border rounded-sm p-4">
@@ -678,10 +692,6 @@ export function SettingsPage() {
           <h2 className="text-xs font-medium text-foreground mb-2">診斷資訊</h2>
           <div className="space-y-1.5 text-[11px] text-muted-foreground/60 font-light font-mono">
             <div className="flex justify-between">
-              <span>App 版本</span>
-              <span className="text-muted-foreground/80">v{APP_VERSION}</span>
-            </div>
-            <div className="flex justify-between">
               <span>Topic 支援</span>
               <span className="text-muted-foreground/80">
                 {supportsTopicSubscriptions() ? "是" : "否"}
@@ -697,22 +707,6 @@ export function SettingsPage() {
                   : "尚未同步"}
               </span>
             </div>
-            <div className="flex justify-between">
-              <span>登入帳號</span>
-              <span className="text-muted-foreground/80 text-[10px] break-all text-right max-w-[60%]">
-                {user?.email}
-              </span>
-            </div>
-            <button
-              onClick={() => {
-                if (window.confirm("確定要登出嗎？")) signOut();
-              }}
-              className="flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors"
-            >
-              <LogOut size={12} />
-              <span>登出</span>
-            </button>
-            <UpdateStatus />
             <div className="flex justify-between">
               <span>最後同步</span>
               <span className="text-muted-foreground/80">
